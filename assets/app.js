@@ -1,4 +1,4 @@
-/* Voice ADD — диктовка з маяками, фото, CSV, друк інструкцій */
+/* Voice ADD — диктовка з маяками, фото, фон, CSV, друк інструкцій */
 (function () {
 	'use strict';
 	var C = window.VA_CFG;
@@ -25,7 +25,7 @@
 	aliasList.sort(function (a, b) { return b.tokens.length - a.tokens.length || b.tokens.join('').length - a.tokens.join('').length; });
 	var attrDef = null;
 	defs.forEach(function (d) { if (d.kind === 'attr') { attrDef = d; } });
-	// Store attributes are also recognized by name (for example, “Color red”).
+	// Атрибути магазину / HivePress також розпізнаються за назвою («Колір червоний»)
 	var attrNameList = (C.attrNames || []).map(function (n) { return { name: n, tokens: norm(n).split(' ') }; })
 		.filter(function (a) { return a.tokens[0]; })
 		.sort(function (a, b) { return b.tokens.length - a.tokens.length; });
@@ -239,7 +239,7 @@
 	}
 
 	if (!SR) {
-		mic.addEventListener('click', function () { alert(S.noSpeech); });
+		mic.addEventListener('click', function () { say(msg, '⚠️ ' + esc(S.noSpeech), 'is-err'); });
 	} else {
 		rec = new SR();
 		rec.lang = C.lang;
@@ -268,7 +268,7 @@
 		};
 		rec.onerror = function (e) {
 			if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-				listening = false; micUI(false); alert(S.noSpeech);
+				listening = false; micUI(false); say(msg, '⚠️ ' + esc(S.noSpeech), 'is-err');
 			}
 		};
 		mic.addEventListener('click', function () {
@@ -298,34 +298,17 @@
 	}
 
 	/* ---------- Фото ---------- */
-	var cam = $('va_cam'), gal = $('va_gal');
-
+	var cam = $('va_cam'), gal = $('va_gal'), bgWrap = $('va_bg_wrap'), camStream = null, camStarting = false;
 	cam.style.display = 'none';
-
-	function openCamera() {
-		if ( cam.srcObject ) {
-			return;
+	function stopCamera() {
+		if (camStream) {
+			camStream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+			camStream = null;
 		}
-		if ( ! navigator.mediaDevices || ! navigator.mediaDevices.getUserMedia ) {
-			say( msg, S.noCam, 'is-err' );
-			$('va_files').click();
-			return;
-		}
-		navigator.mediaDevices.getUserMedia( { video: { facingMode: 'environment' } } )
-			.then( function ( stream ) {
-				cam.onloadedmetadata = function () {
-					cam.play();
-					say( msg, '📷 ' + S.cameraReady );
-				};
-				cam.srcObject = stream;
-				cam.style.display = 'block';
-			} )
-			.catch( function () {
-				cam.style.display = 'none';
-				say( msg, S.noCam, 'is-err' );
-				$('va_files').click();
-			} );
+		cam.srcObject = null;
+		cam.style.display = 'none';
 	}
+	window.addEventListener('beforeunload', stopCamera);
 
 	function shrink(source, w, h, cb) {
 		var max = 1600, k = Math.min(1, max / Math.max(w, h));
@@ -336,22 +319,41 @@
 	}
 
 	function addPhoto(data) {
-		var p = { data: data };
+		var p = { data: data, processed: 'original' };
 		var img = document.createElement('img');
 		img.src = data; img.title = S.remove; img.className = 'va-thumb';
 		img.addEventListener('click', function () {
 			photos.splice(photos.indexOf(p), 1); img.remove();
+			if (!photos.length && bgWrap) { bgWrap.style.display = 'none'; }
 		});
 		p.el = img;
 		photos.push(p);
 		gal.appendChild(img);
+		if (bgWrap) { bgWrap.style.display = 'block'; }
 	}
 
 	$('va_photo').addEventListener('click', function () {
-		if ( cam.videoWidth ) {
-			shrink( cam, cam.videoWidth, cam.videoHeight, addPhoto );
+		if (cam.videoWidth && camStream) {
+			shrink(cam, cam.videoWidth, cam.videoHeight, addPhoto);
+			return;
+		}
+		if (camStarting) { return; }
+		if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+			camStarting = true;
+			navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+				.then(function (s) {
+					camStarting = false;
+					camStream = s;
+					cam.srcObject = s;
+					cam.style.display = 'block';
+				})
+				.catch(function () {
+					camStarting = false;
+					cam.style.display = 'none';
+					$('va_files').click();
+				});
 		} else {
-			openCamera();
+			$('va_files').click();
 		}
 	});
 	$('va_file').addEventListener('click', function () { $('va_files').click(); });
@@ -365,13 +367,20 @@
 	});
 	$('va_clr').addEventListener('click', function () {
 		photos = []; gal.innerHTML = '';
+		if (bgWrap) { bgWrap.style.display = 'none'; }
 	});
+
+	function getBg() {
+		var r = document.querySelectorAll('input[name="va_bg"]');
+		for (var i = 0; i < r.length; i++) { if (r[i].checked) { return r[i].value; } }
+		return 'original';
+	}
 
 	function post(fd) {
 		return fetch(C.ajax, { method: 'POST', credentials: 'same-origin', body: fd }).then(function (r) { return r.json(); });
 	}
 	function say(el, html, cls) { el.className = 'va-msg ' + (cls || ''); el.innerHTML = html; }
-	function esc(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+	function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 
 	/* ---------- Збереження ---------- */
 	var btnSave = $('va_save');
@@ -379,7 +388,24 @@
 
 	btnSave.addEventListener('click', async function () {
 		btnSave.disabled = true; btnSave.textContent = S.saving;
+		var warnBg = false;
 		try {
+			var bg = getBg();
+			if (C.hasRbg && bg !== 'original') {
+				for (var i = 0; i < photos.length; i++) {
+					if (photos[i].processed === bg) { continue; }
+					say(msg, '⏳ ' + S.bgWork + ' ' + (i + 1) + '/' + photos.length + '…');
+					var fd0 = new FormData();
+					fd0.append('action', C.actions.bg); fd0.append('nonce', C.nonce);
+					fd0.append('image', photos[i].data); fd0.append('bg', bg);
+					try {
+						var r0 = await post(fd0);
+						if (r0.success && r0.data && r0.data.image) {
+							photos[i].data = r0.data.image; photos[i].processed = bg; photos[i].el.src = r0.data.image;
+						} else { warnBg = true; }
+					} catch (e0) { warnBg = true; }
+				}
+			}
 			var fd = new FormData();
 			fd.append('action', C.actions.save); fd.append('nonce', C.nonce);
 			fd.append('text', ta.value);
@@ -388,10 +414,19 @@
 			if (res.success) {
 				var d = res.data, html = '✅ ' + S.created + ' <a href="' + esc(d.edit || '#') + '" target="_blank" rel="noopener">' + esc(d.title || '') + ' (ID ' + d.id + ')</a>';
 				if (d.variations) { html += ' · ' + d.variations + ' var.'; }
+				if (warnBg) { html += '<br>⚠️ ' + S.bgFail; }
 				(d.warnings || []).forEach(function (w) { html += '<br>⚠️ ' + esc(w); });
 				say(msg, html, 'is-ok');
-				photos = []; gal.innerHTML = '';
+				photos = []; gal.innerHTML = ''; if (bgWrap) { bgWrap.style.display = 'none'; }
 				ta.value = C.tpl; activeLine = -1; activeDef = null; box.hidden = true;
+				if (typeof d.left === 'number' && d.left >= 0) {
+					if ($('va_left')) { $('va_left').textContent = d.left; }
+					var createdCounter = $('va_created');
+					if (createdCounter) {
+						var totalLimit = parseInt(createdCounter.getAttribute('data-limit') || '25', 10);
+						createdCounter.textContent = Math.max(0, totalLimit - d.left);
+					}
+				}
 			} else {
 				say(msg, '❌ ' + esc(String(res.data || 'Error')), 'is-err');
 			}
@@ -414,8 +449,17 @@
 				var r = await post(fd);
 				if (r.success) {
 					var d = r.data, h = '✅ ' + S.importDone + ': ' + d.created + ' ' + S.created_n + ', ' + d.failed + ' ' + S.failed_n;
+					if (d.stopped) { h += '<br>⚠️ ' + S.limit; }
 					(d.errors || []).forEach(function (e) { h += '<br>• ' + esc(e); });
 					say(out, h, d.failed ? 'is-err' : 'is-ok');
+					if (typeof d.left === 'number' && d.left >= 0) {
+					if ($('va_left')) { $('va_left').textContent = d.left; }
+					var createdCounter = $('va_created');
+					if (createdCounter) {
+						var totalLimit = parseInt(createdCounter.getAttribute('data-limit') || '25', 10);
+						createdCounter.textContent = Math.max(0, totalLimit - d.left);
+					}
+				}
 				} else { say(out, '❌ ' + esc(String(r.data || 'Error')), 'is-err'); }
 			} catch (e) { say(out, '❌ ' + S.netErr, 'is-err'); }
 			imp.disabled = false;

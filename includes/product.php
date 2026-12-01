@@ -160,9 +160,20 @@ function vawc_csv_example_rows( $cols ) {
 	}
 	return array( $row );
 }
+function vawc_term_names_csv( $pid, $tax ) {
+	if ( ! taxonomy_exists( $tax ) ) {
+		return '';
+	}
+	$terms = wp_get_object_terms( $pid, $tax, array( 'fields' => 'names' ) );
+	if ( is_wp_error( $terms ) || ! is_array( $terms ) ) {
+		return '';
+	}
+	return implode( ', ', $terms );
+}
+
 function vawc_csv_export_rows( $cols ) {
 	$rows = array();
-	$ids  = wc_get_products( array( 'limit' => -1, 'status' => array( 'publish', 'draft', 'private', 'pending' ), 'return' => 'objects', 'orderby' => 'date', 'order' => 'DESC' ) );
+	$ids  = wc_get_products( array( 'limit' => 2000, 'status' => array( 'publish', 'draft', 'private', 'pending' ), 'return' => 'objects', 'orderby' => 'date', 'order' => 'DESC' ) );
 	foreach ( $ids as $p ) {
 		$pid  = $p->get_id();
 		$imgs = array();
@@ -172,10 +183,6 @@ function vawc_csv_export_rows( $cols ) {
 		foreach ( $p->get_gallery_image_ids() as $gid ) {
 			$imgs[] = wp_get_attachment_url( $gid );
 		}
-		$brand = '';
-		if ( taxonomy_exists( 'product_brand' ) ) {
-			$brand = implode( ', ', (array) wp_get_object_terms( $pid, 'product_brand', array( 'fields' => 'names' ) ) );
-		}
 		$vals = array(
 			'name'        => $p->get_name(),
 			'sku'         => $p->get_sku(),
@@ -183,15 +190,15 @@ function vawc_csv_export_rows( $cols ) {
 			'sale'        => $p->get_sale_price(),
 			'stock'       => $p->get_stock_quantity(),
 			'weight'      => $p->get_weight(),
-			'brand'       => $brand,
-			'category'    => implode( ', ', (array) wp_get_object_terms( $pid, 'product_cat', array( 'fields' => 'names' ) ) ),
-			'tags'        => implode( ', ', (array) wp_get_object_terms( $pid, 'product_tag', array( 'fields' => 'names' ) ) ),
+			'brand'       => vawc_term_names_csv( $pid, 'product_brand' ),
+			'category'    => vawc_term_names_csv( $pid, 'product_cat' ),
+			'tags'        => vawc_term_names_csv( $pid, 'product_tag' ),
 			'description' => $p->get_description(),
 			'__images'    => implode( ', ', array_filter( $imgs ) ),
 		);
 		foreach ( vawc_attr_defs() as $a ) {
 			$tax = wc_attribute_taxonomy_name( $a['slug'] );
-			$vals[ $a['key'] ] = taxonomy_exists( $tax ) ? implode( ', ', (array) wp_get_object_terms( $pid, $tax, array( 'fields' => 'names' ) ) ) : '';
+			$vals[ $a['key'] ] = vawc_term_names_csv( $pid, $tax );
 		}
 		$row = array();
 		foreach ( $cols as $c ) {
@@ -207,8 +214,7 @@ function vawc_csv_export_rows( $cols ) {
 /** Транслітерація назви в латинський slug (для slug атрибута WooCommerce). */
 function vawc_slug( $s ) {
 	$map = array( 'а' => 'a', 'б' => 'b', 'в' => 'v', 'г' => 'h', 'ґ' => 'g', 'д' => 'd', 'е' => 'e', 'є' => 'ye', 'ж' => 'zh', 'з' => 'z', 'и' => 'y', 'і' => 'i', 'ї' => 'yi', 'й' => 'y', 'к' => 'k', 'л' => 'l', 'м' => 'm', 'н' => 'n', 'о' => 'o', 'п' => 'p', 'р' => 'r', 'с' => 's', 'т' => 't', 'у' => 'u', 'ф' => 'f', 'х' => 'kh', 'ц' => 'ts', 'ч' => 'ch', 'ш' => 'sh', 'щ' => 'shch', 'ь' => '', 'ю' => 'yu', 'я' => 'ya', 'ы' => 'y', 'э' => 'e', 'ё' => 'yo', 'ъ' => '' );
-	$lower = function_exists( 'mb_strtolower' ) ? mb_strtolower( (string) $s, 'UTF-8' ) : strtolower( (string) $s );
-	$s   = strtr( $lower, $map );
+	$s   = strtr( mb_strtolower( (string) $s, 'UTF-8' ), $map );
 	$s   = sanitize_title( $s );
 	return substr( $s, 0, 20 );
 }
@@ -510,7 +516,7 @@ function vawc_create_item( $p, $imgs = array(), $urls = array() ) {
 			$v->set_status( 'publish' );
 			if ( '' !== $vp ) {
 				$v->set_regular_price( $vp );
-				if ( '' !== $sale && $vp === $price ) {
+				if ( '' !== $sale && (float) vawc_num( $vp ) === (float) vawc_num( $price ) && (float) vawc_num( $sale ) < (float) vawc_num( $vp ) ) {
 					$v->set_sale_price( $sale );
 				}
 			}
