@@ -940,7 +940,6 @@ function vawc_page_main() {
 	}
 	$pro     = vawc_is_pro();
 	$paybox_info = vawc_service_info();
-	$paybox_info = vawc_service_info();
 	$draft   = '1' === get_option( 'vawc_draft', '1' );
 	$has_rbg = '' !== (string) get_option( 'vawc_rbg_api', '' );
 	$exp_url = add_query_arg( array( 'action' => 'vawc_export', 'nonce' => wp_create_nonce( 'vawc_nonce' ) ), admin_url( 'admin-ajax.php' ) );
