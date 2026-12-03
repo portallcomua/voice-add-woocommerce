@@ -127,9 +127,100 @@ function vawc_extra_instructions() {
 	return $blocks;
 }
 
-/* ---------------------------- CSV ---------------------------- */
+/* ---------------------------- КОРИСТУВАЧ, SKU & CSV ---------------------------- */
+
+/** Пошук товару WooCommerce за артикулом (SKU). */
+function vawc_find_product_by_sku( $sku ) {
+	$sku = trim( (string) $sku );
+	if ( '' === $sku ) {
+		return 0;
+	}
+	if ( function_exists( 'wc_get_product_id_by_sku' ) ) {
+		$id = (int) wc_get_product_id_by_sku( $sku );
+		if ( $id > 0 ) {
+			return $id;
+		}
+	}
+	return 0;
+}
+
+/**
+ * Знаходить існуючого користувача WordPress за ID, email, user_login, user_nicename або display_name.
+ * Колонка «Користувач» (__author) — НЕ перетинається з атрибутом «Автор книги».
+ */
+function vawc_resolve_user_id( $value ) {
+	static $cache = array();
+	$raw          = trim( (string) $value );
+	if ( '' === $raw ) {
+		return 0;
+	}
+	$ck = strtolower( $raw );
+	if ( isset( $cache[ $ck ] ) ) {
+		return $cache[ $ck ];
+	}
+	$uid = 0;
+	if ( ctype_digit( $raw ) ) {
+		$u = get_user_by( 'id', absint( $raw ) );
+		if ( $u ) {
+			$uid = (int) $u->ID;
+		}
+	}
+	if ( ! $uid && is_email( $raw ) ) {
+		$u = get_user_by( 'email', $raw );
+		if ( $u ) {
+			$uid = (int) $u->ID;
+		}
+	}
+	if ( ! $uid ) {
+		$u = get_user_by( 'login', $raw );
+		if ( $u ) {
+			$uid = (int) $u->ID;
+		}
+	}
+	if ( ! $uid ) {
+		$slug = sanitize_title( $raw );
+		if ( '' !== $slug ) {
+			$u = get_user_by( 'slug', $slug );
+			if ( $u ) {
+				$uid = (int) $u->ID;
+			}
+		}
+	}
+	if ( ! $uid ) {
+		global $wpdb;
+		$lower = function_exists( 'mb_strtolower' ) ? mb_strtolower( $raw, 'UTF-8' ) : strtolower( $raw );
+		$found = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT ID FROM {$wpdb->users} WHERE LOWER(display_name) = %s LIMIT 1",
+				$lower
+			)
+		);
+		if ( $found > 0 ) {
+			$uid = $found;
+		}
+	}
+	$cache[ $ck ] = $uid;
+	return $uid;
+}
+
+function vawc_format_product_author( $author_id ) {
+	static $acache = array();
+	$author_id     = absint( $author_id );
+	if ( ! $author_id ) {
+		return '';
+	}
+	if ( isset( $acache[ $author_id ] ) ) {
+		return $acache[ $author_id ];
+	}
+	$u                    = get_userdata( $author_id );
+	$acache[ $author_id ] = $u ? (string) $u->user_login : '';
+	return $acache[ $author_id ];
+}
+
 function vawc_csv_columns() {
-	$cols = array();
+	$cols   = array();
+	$cols[] = array( 'ID', '__id' );
+	$cols[] = array( vawc_t( 'Користувач', 'User' ), '__author' );
 	foreach ( array( 'name', 'sku', 'price', 'sale', 'stock', 'weight', 'brand', 'category', 'tags', 'description' ) as $k ) {
 		$d      = vawc_field_def( $k );
 		$cols[] = array( vawc_label( $d ), $k );
@@ -140,19 +231,112 @@ function vawc_csv_columns() {
 	}
 	return $cols;
 }
+
+/** Опис усіх цільових полів для інтерактивного аналізу та підстановки колонок CSV. */
+function vawc_csv_target_defs() {
+	$out   = array();
+	$out[] = array(
+		'key'     => '__id',
+		'label'   => vawc_t( 'ID товару (для оновлення за ID)', 'Product ID (for ID update)' ),
+		'aliases' => array( 'id', 'product id', 'post id', 'айді', 'ід' ),
+	);
+	$out[] = array(
+		'key'     => '__author',
+		'label'   => vawc_t( 'Користувач (прив’язка до WP-користувача)', 'User (bind to WP user)' ),
+		'aliases' => array(
+			'користувач', 'ористувач', 'пользователь', 'user', 'wp user', 'wp_user',
+			'post_author', 'author_id', 'user_id', 'user_login', 'user_email',
+			'власник', 'owner', 'автор товару', 'автор запису',
+		),
+	);
+	foreach ( array( 'name', 'sku', 'price', 'sale', 'stock', 'weight', 'brand', 'category', 'tags', 'description' ) as $k ) {
+		$d = vawc_field_def( $k );
+		if ( ! $d ) {
+			continue;
+		}
+		$al = array( $d['ua'], $d['en'] );
+		if ( ! empty( $d['aliases'] ) ) {
+			$al = array_merge( $al, $d['aliases'] );
+		}
+		$out[] = array(
+			'key'     => $k,
+			'label'   => vawc_label( $d ),
+			'aliases' => array_values( array_unique( array_filter( array_map( 'vawc_norm', $al ) ) ) ),
+		);
+	}
+	$out[] = array(
+		'key'     => '__images',
+		'label'   => vawc_t( 'Зображення (URL через кому)', 'Images (comma-separated URLs)' ),
+		'aliases' => array( 'images', 'image', 'фото', 'зображення', 'картинки', 'pictures', 'gallery' ),
+	);
+	foreach ( vawc_attr_defs() as $a ) {
+		$out[] = array(
+			'key'     => $a['key'],
+			'label'   => vawc_t( 'Атрибут ', 'Attribute ' ) . $a['label'],
+			'aliases' => array_values( array_unique( array_filter( array(
+				vawc_norm( 'Атрибут ' . $a['label'] ),
+				vawc_norm( 'Attribute ' . $a['label'] ),
+				vawc_norm( $a['label'] ),
+				vawc_norm( $a['slug'] ),
+			) ) ) ),
+		);
+	}
+	return $out;
+}
+
 function vawc_csv_extra_aliases() {
-	$m = array( 'images' => '__images', 'image' => '__images', 'фото' => '__images', 'зображення' => '__images', 'картинки' => '__images', 'pictures' => '__images' );
+	$m = array(
+		'id'               => '__id',
+		'product id'       => '__id',
+		'post id'          => '__id',
+		'images'           => '__images',
+		'image'            => '__images',
+		'фото'             => '__images',
+		'зображення'       => '__images',
+		'картинки'         => '__images',
+		'pictures'         => '__images',
+		'користувач'       => '__author',
+		'ористувач'        => '__author',
+		'пользователь'     => '__author',
+		'user'             => '__author',
+		'wp user'          => '__author',
+		'post author'      => '__author',
+		'user login'       => '__author',
+		'user email'       => '__author',
+		'user id'          => '__author',
+		'author id'        => '__author',
+		'власник'          => '__author',
+		'owner'            => '__author',
+		'автор товару'     => '__author',
+		'автор запису'     => '__author',
+	);
 	foreach ( vawc_attr_defs() as $a ) {
 		$m[ vawc_norm( 'Атрибут ' . $a['label'] ) ]   = $a['key'];
 		$m[ vawc_norm( 'Attribute ' . $a['label'] ) ] = $a['key'];
+		$lbl_norm = vawc_norm( $a['label'] );
+		if ( $lbl_norm && ! isset( $m[ $lbl_norm ] ) ) {
+			$m[ $lbl_norm ] = $a['key'];
+		}
 	}
 	return $m;
 }
+
 function vawc_csv_example_rows( $cols ) {
-	$ex = array(
-		'name' => 'Футболка', 'sku' => 'TS-001', 'price' => '400', 'sale' => '', 'stock' => '10', 'weight' => '0.2',
-		'brand' => 'Nike', 'category' => 'Одяг > Футболки', 'tags' => 'новинка, хіт', 'description' => 'Бавовняна футболка',
-		'__images' => 'https://example.com/photo1.jpg',
+	$cu  = wp_get_current_user();
+	$ex  = array(
+		'__id'        => '',
+		'__author'    => ( $cu && $cu->exists() ) ? $cu->user_login : 'admin',
+		'name'        => 'Футболка',
+		'sku'         => 'TS-001',
+		'price'       => '400',
+		'sale'        => '',
+		'stock'       => '10',
+		'weight'      => '0.2',
+		'brand'       => 'Nike',
+		'category'    => 'Одяг > Футболки',
+		'tags'        => 'новинка, хіт',
+		'description' => 'Бавовняна футболка',
+		'__images'    => 'https://example.com/photo1.jpg',
 	);
 	$row = array();
 	foreach ( $cols as $c ) {
@@ -160,6 +344,7 @@ function vawc_csv_example_rows( $cols ) {
 	}
 	return array( $row );
 }
+
 function vawc_term_names_csv( $pid, $tax ) {
 	if ( ! taxonomy_exists( $tax ) ) {
 		return '';
@@ -171,43 +356,103 @@ function vawc_term_names_csv( $pid, $tax ) {
 	return implode( ', ', $terms );
 }
 
-function vawc_csv_export_rows( $cols ) {
-	$rows = array();
-	$ids  = wc_get_products( array( 'limit' => 2000, 'status' => array( 'publish', 'draft', 'private', 'pending' ), 'return' => 'objects', 'orderby' => 'date', 'order' => 'DESC' ) );
-	foreach ( $ids as $p ) {
-		$pid  = $p->get_id();
-		$imgs = array();
-		if ( $p->get_image_id() ) {
-			$imgs[] = wp_get_attachment_url( $p->get_image_id() );
+/** Точна кількість товарів для експорту (без обмежень). */
+function vawc_count_export_products() {
+	global $wpdb;
+	return (int) $wpdb->get_var(
+		"SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'product' AND post_status IN ('publish','draft','private','pending')"
+	);
+}
+
+function vawc_product_image_urls( $p ) {
+	$imgs = array();
+	if ( $p->get_image_id() ) {
+		$u = wp_get_attachment_url( $p->get_image_id() );
+		if ( $u ) {
+			$imgs[] = $u;
 		}
-		foreach ( $p->get_gallery_image_ids() as $gid ) {
-			$imgs[] = wp_get_attachment_url( $gid );
+	}
+	foreach ( $p->get_gallery_image_ids() as $gid ) {
+		$u = wp_get_attachment_url( $gid );
+		if ( $u ) {
+			$imgs[] = $u;
 		}
-		$vals = array(
-			'name'        => $p->get_name(),
-			'sku'         => $p->get_sku(),
-			'price'       => $p->get_regular_price(),
-			'sale'        => $p->get_sale_price(),
-			'stock'       => $p->get_stock_quantity(),
-			'weight'      => $p->get_weight(),
-			'brand'       => vawc_term_names_csv( $pid, 'product_brand' ),
-			'category'    => vawc_term_names_csv( $pid, 'product_cat' ),
-			'tags'        => vawc_term_names_csv( $pid, 'product_tag' ),
-			'description' => $p->get_description(),
-			'__images'    => implode( ', ', array_filter( $imgs ) ),
-		);
-		foreach ( vawc_attr_defs() as $a ) {
-			$tax = wc_attribute_taxonomy_name( $a['slug'] );
-			$vals[ $a['key'] ] = vawc_term_names_csv( $pid, $tax );
-		}
-		$row = array();
-		foreach ( $cols as $c ) {
-			$v     = isset( $vals[ $c[1] ] ) ? $vals[ $c[1] ] : '';
-			$row[] = is_string( $v ) && preg_match( '/^[=+\-@]/', $v ) ? "'" . $v : $v; // захист від CSV-ін'єкцій
-		}
-		$rows[] = $row;
+	}
+	return array_values( array_unique( array_filter( $imgs ) ) );
+}
+
+function vawc_export_row_for_product( $p, $cols, $attrs = null ) {
+	if ( null === $attrs ) {
+		$attrs = vawc_attr_defs();
+	}
+	$pid  = $p->get_id();
+	$post = get_post( $pid );
+	$vals = array(
+		'__id'        => (string) $pid,
+		'__author'    => $post ? vawc_format_product_author( $post->post_author ) : '',
+		'name'        => $p->get_name(),
+		'sku'         => $p->get_sku(),
+		'price'       => $p->get_regular_price(),
+		'sale'        => $p->get_sale_price(),
+		'stock'       => $p->get_stock_quantity(),
+		'weight'      => $p->get_weight(),
+		'brand'       => vawc_term_names_csv( $pid, 'product_brand' ),
+		'category'    => vawc_term_names_csv( $pid, 'product_cat' ),
+		'tags'        => vawc_term_names_csv( $pid, 'product_tag' ),
+		'description' => $p->get_description(),
+		'__images'    => implode( ', ', vawc_product_image_urls( $p ) ),
+	);
+	foreach ( $attrs as $a ) {
+		$tax = wc_attribute_taxonomy_name( $a['slug'] );
+		$vals[ $a['key'] ] = vawc_term_names_csv( $pid, $tax );
+	}
+	$row = array();
+	foreach ( $cols as $c ) {
+		$v     = isset( $vals[ $c[1] ] ) ? $vals[ $c[1] ] : '';
+		$row[] = is_string( $v ) && preg_match( '/^[=+\-@]/', $v ) ? "'" . $v : $v; // захист від CSV-ін'єкцій
+	}
+	return $row;
+}
+
+function vawc_csv_export_rows( $cols, $limit = -1, $offset = 0 ) {
+	$rows  = array();
+	$attrs = vawc_attr_defs();
+	$args  = array(
+		'limit'   => (int) $limit,
+		'offset'  => max( 0, (int) $offset ),
+		'status'  => array( 'publish', 'draft', 'private', 'pending' ),
+		'return'  => 'objects',
+		'orderby' => 'ID',
+		'order'   => 'DESC',
+	);
+	$items = wc_get_products( $args );
+	foreach ( $items as $p ) {
+		$rows[] = vawc_export_row_for_product( $p, $cols, $attrs );
 	}
 	return $rows;
+}
+
+function vawc_resolve_or_sideload_images( $pid, $urls ) {
+	require_once ABSPATH . 'wp-admin/includes/file.php';
+	require_once ABSPATH . 'wp-admin/includes/media.php';
+	require_once ABSPATH . 'wp-admin/includes/image.php';
+	$ids = array();
+	foreach ( array_slice( (array) $urls, 0, 10 ) as $url ) {
+		$url = esc_url_raw( trim( $url ) );
+		if ( ! $url ) {
+			continue;
+		}
+		$existing = attachment_url_to_postid( $url );
+		if ( $existing > 0 ) {
+			$ids[] = (int) $existing;
+			continue;
+		}
+		$id = media_sideload_image( $url, $pid, null, 'id' );
+		if ( ! is_wp_error( $id ) && $id ) {
+			$ids[] = (int) $id;
+		}
+	}
+	return $ids;
 }
 
 /* ---------------------------- СТВОРЕННЯ ТОВАРУ ---------------------------- */
@@ -443,12 +688,20 @@ function vawc_create_item( $p, $imgs = array(), $urls = array() ) {
 		$product->set_attributes( $wc_attrs );
 	}
 
-	// Фото
+	// Фото та автор
 	$pid = $product->save();
 	if ( ! $pid ) {
 		return new WP_Error( 'save', vawc_t( 'Не вдалося створити товар', 'Could not create the product' ) );
 	}
-	$aids = array_merge( vawc_save_images( $pid, $imgs ), vawc_sideload_images( $pid, $urls ) );
+	if ( isset( $d['__author'] ) && '' !== trim( (string) $d['__author'] ) ) {
+		$resolved_author = vawc_resolve_user_id( $d['__author'] );
+		if ( $resolved_author > 0 ) {
+			wp_update_post( array( 'ID' => $pid, 'post_author' => $resolved_author ) );
+		} else {
+			$warn[] = vawc_t( 'Користувача не знайдено (призначено поточного): ', 'User not found (assigned current): ' ) . sanitize_text_field( $d['__author'] );
+		}
+	}
+	$aids = array_merge( vawc_save_images( $pid, $imgs ), vawc_resolve_or_sideload_images( $pid, $urls ) );
 	if ( $aids ) {
 		$product->set_image_id( $aids[0] );
 		if ( count( $aids ) > 1 ) {
@@ -540,5 +793,156 @@ function vawc_create_item( $p, $imgs = array(), $urls = array() ) {
 		'edit'       => get_edit_post_link( $pid, 'raw' ),
 		'variations' => $nvar,
 		'warnings'   => $warn,
+	);
+}
+
+
+/** Оновлення існуючого товару WooCommerce (за ID або SKU). */
+function vawc_update_item( $pid, $p, $urls = array() ) {
+	if ( ! function_exists( 'wc_get_product' ) ) {
+		return new WP_Error( 'wc', vawc_t( 'WooCommerce не активний', 'WooCommerce is not active' ) );
+	}
+	$pid     = absint( $pid );
+	$product = $pid ? wc_get_product( $pid ) : null;
+	if ( ! $product ) {
+		return new WP_Error( 'not_found', vawc_t( 'Товар не знайдено', 'Product not found' ) );
+	}
+	$d    = $p['data'];
+	$warn = array();
+	if ( ! empty( $d['name'] ) ) {
+		$product->set_name( sanitize_text_field( $d['name'] ) );
+	}
+	if ( isset( $d['description'] ) && '' !== $d['description'] ) {
+		$product->set_description( wp_kses_post( $d['description'] ) );
+	}
+	if ( ! $product->is_type( 'variable' ) ) {
+		if ( isset( $d['price'] ) && '' !== vawc_num( $d['price'] ) ) {
+			$product->set_regular_price( vawc_num( $d['price'] ) );
+		}
+		if ( isset( $d['sale'] ) && '' !== $d['sale'] ) {
+			$sval = vawc_num( $d['sale'] );
+			if ( '' !== $sval ) {
+				$product->set_sale_price( $sval );
+			}
+		}
+		if ( isset( $d['stock'] ) && '' !== vawc_num( $d['stock'] ) ) {
+			$product->set_manage_stock( true );
+			$product->set_stock_quantity( (int) vawc_num( $d['stock'] ) );
+		}
+	}
+	if ( isset( $d['weight'] ) && '' !== vawc_num( $d['weight'] ) ) {
+		$product->set_weight( vawc_num( $d['weight'] ) );
+	}
+	if ( ! empty( $d['sku'] ) ) {
+		$sku = sanitize_text_field( $d['sku'] );
+		if ( $sku !== $product->get_sku() ) {
+			$other = (int) wc_get_product_id_by_sku( $sku );
+			if ( $other && $other !== $pid ) {
+				$warn[] = vawc_t( 'Артикул уже належить іншому товару — не змінено: ', 'SKU belongs to another product — unchanged: ' ) . $sku;
+			} else {
+				try { $product->set_sku( $sku ); } catch ( Exception $e ) { $warn[] = $e->getMessage(); }
+			}
+		}
+	}
+	// Атрибути: оновлюємо передані в CSV, зберігаючи інші наявні
+	$attr_updates = array();
+	foreach ( $d as $k => $v ) {
+		if ( 0 !== strpos( $k, 'attr:' ) || '' === trim( (string) $v ) ) {
+			continue;
+		}
+		$slug = substr( $k, 5 );
+		$tax  = wc_attribute_taxonomy_name( $slug );
+		if ( ! taxonomy_exists( $tax ) ) {
+			continue;
+		}
+		$vals = vawc_split_values( $v );
+		if ( $vals ) {
+			$attr_updates[ $tax ] = $vals;
+		}
+	}
+	$brand = isset( $d['brand'] ) ? sanitize_text_field( $d['brand'] ) : '';
+	if ( $brand && ! taxonomy_exists( 'product_brand' ) ) {
+		$btax = vawc_ensure_global_attr( vawc_t( 'Бренд', 'Brand' ) );
+		if ( $btax ) {
+			$attr_updates[ $btax ] = array( $brand );
+		}
+	}
+	if ( $attr_updates ) {
+		$existing_attrs = $product->get_attributes();
+		$pos            = count( $existing_attrs );
+		foreach ( $attr_updates as $tax => $vals ) {
+			$ids = vawc_term_ids( $vals, $tax );
+			if ( isset( $existing_attrs[ $tax ] ) && is_object( $existing_attrs[ $tax ] ) ) {
+				$existing_attrs[ $tax ]->set_options( $ids );
+			} else {
+				$at = new WC_Product_Attribute();
+				$at->set_id( wc_attribute_taxonomy_id_by_name( $tax ) );
+				$at->set_name( $tax );
+				$at->set_options( $ids );
+				$at->set_position( $pos++ );
+				$at->set_visible( true );
+				$at->set_variation( $product->is_type( 'variable' ) );
+				$existing_attrs[ $tax ] = $at;
+			}
+		}
+		$product->set_attributes( $existing_attrs );
+	}
+	// Фото (лише якщо передано нові URL, що відрізняються від поточних)
+	if ( ! empty( $urls ) ) {
+		$cur_urls = vawc_product_image_urls( $product );
+		$norm_in  = array_values( array_filter( array_map( 'esc_url_raw', $urls ) ) );
+		if ( $norm_in && $norm_in !== $cur_urls ) {
+			$aids = vawc_resolve_or_sideload_images( $pid, $norm_in );
+			if ( $aids ) {
+				$product->set_image_id( $aids[0] );
+				$product->set_gallery_image_ids( count( $aids ) > 1 ? array_slice( $aids, 1 ) : array() );
+			}
+		}
+	}
+	$product->save();
+	if ( isset( $d['__author'] ) && '' !== trim( (string) $d['__author'] ) ) {
+		$resolved_author = vawc_resolve_user_id( $d['__author'] );
+		if ( $resolved_author > 0 ) {
+			$post = get_post( $pid );
+			if ( $post && (int) $post->post_author !== $resolved_author ) {
+				wp_update_post( array( 'ID' => $pid, 'post_author' => $resolved_author ) );
+			}
+		} else {
+			$warn[] = vawc_t( 'Користувача не знайдено (автора збережено): ', 'User not found (author kept): ' ) . sanitize_text_field( $d['__author'] );
+		}
+	}
+	if ( ! empty( $d['category'] ) ) {
+		$tids = array();
+		foreach ( array_filter( array_map( 'trim', explode( ',', $d['category'] ) ) ) as $path ) {
+			$t = vawc_term_path( $path, 'product_cat' );
+			if ( $t ) {
+				$tids[] = $t;
+			}
+		}
+		if ( $tids ) {
+			wp_set_object_terms( $pid, $tids, 'product_cat' );
+		}
+	}
+	if ( ! empty( $d['tags'] ) ) {
+		$tids = vawc_term_ids( vawc_split_values( $d['tags'] ), 'product_tag' );
+		if ( $tids ) {
+			wp_set_object_terms( $pid, $tids, 'product_tag' );
+		}
+	}
+	if ( $brand && taxonomy_exists( 'product_brand' ) ) {
+		$tids = vawc_term_ids( array( $brand ), 'product_brand' );
+		if ( $tids ) {
+			wp_set_object_terms( $pid, $tids, 'product_brand' );
+		}
+	}
+	if ( function_exists( 'wc_delete_product_transients' ) ) {
+		wc_delete_product_transients( $pid );
+	}
+	return array(
+		'id'       => $pid,
+		'title'    => $product->get_name(),
+		'edit'     => get_edit_post_link( $pid, 'raw' ),
+		'updated'  => true,
+		'warnings' => $warn,
 	);
 }
