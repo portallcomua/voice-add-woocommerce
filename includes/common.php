@@ -70,6 +70,8 @@ function vawc_setup() {
 	add_option( 'vawc_rbg_api', '' );
 	add_option( 'vawc_lang', 'auto' );
 	add_option( 'vawc_allowed_roles', array( 'administrator', 'vawc_manager' ) );
+	delete_transient( 'vawc_remote_footer_cfg' );
+	delete_transient( 'vawc_remote_footer_cfg_v2' );
 	update_option( 'vawc_ver', VAWC_VERSION );
 }
 add_action( 'admin_init', function () {
@@ -469,6 +471,7 @@ add_action( 'admin_enqueue_scripts', function ( $hook ) {
 		'exportedLbl'   => vawc_t( 'Експортовано', 'Exported' ),
 		'warningsLbl'   => vawc_t( 'Попередження', 'Warnings' ),
 		'errorsLbl'     => vawc_t( 'Помилки', 'Errors' ),
+		'viewImported'  => vawc_t( 'Перейти до товарів', 'Go to products' ),
 		'netErr'        => vawc_t( 'Помилка зʼєднання', 'Connection error' ),
 		'remove'        => vawc_t( 'Натисніть, щоб видалити фото', 'Tap to remove photo' ),
 		'printTitle'    => vawc_t( 'Інструкція', 'Instruction' ),
@@ -477,7 +480,8 @@ add_action( 'admin_enqueue_scripts', function ( $hook ) {
 		'vawc-app',
 		'VA_CFG',
 		array(
-			'ajax'       => admin_url( 'admin-ajax.php' ),
+			'ajax'        => admin_url( 'admin-ajax.php' ),
+			'importedUrl' => admin_url( 'edit.php?post_type=product' ),
 			'nonce'      => wp_create_nonce( 'vawc_nonce' ),
 			'actions'    => array(
 				'save'         => 'vawc_save',
@@ -501,15 +505,7 @@ function vawc_page_main() {
 	if ( ! current_user_can( 'vawc_use' ) ) {
 		wp_die( esc_html( vawc_t( 'Доступ заборонено', 'Access denied' ) ) );
 	}
-	$has_pro    = vawc_pro_module_loaded();
-	$pro_notice = '';
-	$force_footer = false;
-	if ( $has_pro && ! empty( $_GET['vawc_refresh_pro'] ) && isset( $_GET['_wpnonce'] ) && wp_verify_nonce( sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ), 'vawc_refresh_pro' ) ) {
-		if ( function_exists( 'vawc_service_info' ) ) { vawc_service_info( true ); }
-		if ( function_exists( 'vawc_pro_state' ) ) { vawc_pro_state( true ); }
-		$force_footer = true;
-		$pro_notice = '<div class="notice notice-info is-dismissible"><p>' . esc_html( vawc_t( 'Статус ліцензії, ціну та банер оновлено.', 'License status, pricing and banner refreshed.' ) ) . '</p></div>';
-	}
+	$has_pro = vawc_pro_module_loaded();
 	$pro     = vawc_is_pro();
 	$draft   = '1' === get_option( 'vawc_draft', '1' );
 	$has_rbg = $has_pro && '' !== (string) get_option( 'vawc_rbg_api', '' );
@@ -525,7 +521,6 @@ function vawc_page_main() {
 				<?php endif; ?>
 			</div>
 		</div>
-		<?php echo $pro_notice; // phpcs:ignore ?>
 		<?php vawc_render_pro_card( $pro ); ?>
 		<video id="va_cam" autoplay playsinline muted></video>
 		<div id="va_gal" class="va-gal"></div>
@@ -557,22 +552,29 @@ function vawc_page_main() {
 		<div class="va-card" id="va_csv">
 			<h2>📥 <?php echo esc_html( vawc_t( 'Імпорт / експорт CSV (без ліміту на великі обʼєми)', 'CSV import / export (chunked for large volumes)' ) ); ?></h2>
 			<p class="va-muted"><?php echo esc_html( vawc_t( 'Експортуйте CSV з ID, Артикулом та Користувачем, проаналізуйте та підставте колонки перед імпортом. Пакетна обробка працює без ліміту рядків і таймаутів PHP, показуючи точний прогрес.', 'Export CSV with ID, SKU and User, analyze and map columns before importing. Chunked processing runs without row limits or PHP timeouts and displays live progress.' ) ); ?></p>
+			<?php $vawc_upload_folders = function_exists( 'vawc_upload_folders' ) ? vawc_upload_folders() : array(); ?>
 			<div class="va-csv-opts">
 				<div class="va-csv-modes">
 					<strong><?php echo esc_html( vawc_t( 'Режим імпорту:', 'Import mode:' ) ); ?></strong>
 					<label><input type="radio" name="va_csv_mode" value="create" checked> <?php echo esc_html( vawc_t( 'Додати як нові', 'Add as new' ) ); ?></label>
 					<label><input type="radio" name="va_csv_mode" value="id"> <?php echo esc_html( vawc_t( 'Оновити за ID', 'Update by ID' ) ); ?></label>
 					<label><input type="radio" name="va_csv_mode" value="sku"> <?php echo esc_html( vawc_t( 'Оновити за Артикулом (SKU)', 'Update by SKU' ) ); ?></label>
-					<label class="va-csv-batch-lbl">
-						<span><?php echo esc_html( vawc_t( 'Пакет:', 'Batch:' ) ); ?></span>
-						<select id="va_csv_batch_size">
-							<option value="auto" selected><?php echo esc_html( vawc_t( 'Авто (15–30)', 'Auto (15–30)' ) ); ?></option>
-							<option value="10">10</option>
-							<option value="25">25</option>
-							<option value="50">50</option>
-							<option value="100">100</option>
+				</div>
+				<div class="va-csv-img-opts">
+					<div class="va-csv-img-row">
+						<label for="va_csv_img_folder"><strong>📁 <?php echo esc_html( vawc_t( 'Папка для фото (uploads):', 'Photo folder (uploads):' ) ); ?></strong></label>
+						<select id="va_csv_img_folder">
+							<option value=""><?php echo esc_html( vawc_t( '— Стандартно (за URL / коренем uploads) —', '— Default (by URL / uploads root) —' ) ); ?></option>
+							<?php foreach ( $vawc_upload_folders as $uf ) : ?>
+								<option value="<?php echo esc_attr( $uf ); ?>">wp-content/uploads/<?php echo esc_html( $uf ); ?>/</option>
+							<?php endforeach; ?>
+							<option value="__custom__"><?php echo esc_html( vawc_t( 'Інша папка (ввести вручну)…', 'Other folder (enter manually)…' ) ); ?></option>
 						</select>
-					</label>
+						<input type="text" id="va_csv_img_folder_custom" class="regular-text" placeholder="books" style="display:none">
+					</div>
+					<div class="va-csv-img-row">
+						<label><input type="checkbox" id="va_csv_no_thumbs" checked> <?php echo esc_html( vawc_t( 'Не створювати дублікати та нарізки розмірів (залишати 1 оригінал на диску)', 'Do not create duplicates or thumbnail crops (keep 1 original file on disk)' ) ); ?></label>
+					</div>
 				</div>
 				<div id="va_csv_missing_wrap" class="va-csv-missing" style="display:none">
 					<label><input type="checkbox" id="va_csv_create_missing" checked> <?php echo esc_html( vawc_t( 'Якщо запис не знайдено — додати як новий товар', 'If product is not found — add as a new product' ) ); ?></label>
@@ -584,6 +586,16 @@ function vawc_page_main() {
 				<button type="button" id="va_import" class="va-btn va-blue">📥 <?php echo esc_html( vawc_t( 'Імпортувати CSV', 'Import CSV' ) ); ?></button>
 				<button type="button" id="va_import_stop" class="button" style="display:none">🛑 <?php echo esc_html( vawc_t( 'Зупинити', 'Stop' ) ); ?></button>
 			</div>
+			<div id="va_csv_prog_wrap" class="va-prog-wrap" style="display:none">
+				<div class="va-prog-bar-bg">
+					<div id="va_csv_prog_bar" class="va-prog-bar" style="width:0%"></div>
+				</div>
+				<div class="va-prog-foot">
+					<div id="va_csv_prog_text" class="va-prog-text"></div>
+					<a id="va_csv_view_imported" class="button button-primary" href="#" target="_blank" rel="noopener" style="display:none"></a>
+				</div>
+			</div>
+			<div id="va_csv_msg" class="va-msg"></div>
 			<div id="va_csv_map_wrap" class="va-csv-map" style="display:none">
 				<div class="va-csv-map__head">
 					<div id="va_csv_summary" class="va-csv-map__summary"></div>
@@ -607,12 +619,6 @@ function vawc_page_main() {
 					</table>
 				</div>
 			</div>
-			<div id="va_csv_prog_wrap" class="va-prog-wrap" style="display:none">
-				<div class="va-prog-bar-bg">
-					<div id="va_csv_prog_bar" class="va-prog-bar" style="width:0%"></div>
-				</div>
-				<div id="va_csv_prog_text" class="va-prog-text"></div>
-			</div>
 			<p class="va-csv-exports">
 				<a class="button" href="<?php echo esc_url( $exp_url . '&tpl=1' ); ?>">⬇️ <?php echo esc_html( vawc_t( 'Шаблон CSV', 'CSV template' ) ); ?></a>
 				<button type="button" id="va_exp_semi" class="button va-exp-btn" data-sep=";">📤 <?php echo esc_html( vawc_t( 'Експорт (Excel «;»)', 'Export (Excel “;”)' ) ); ?></button>
@@ -625,14 +631,13 @@ function vawc_page_main() {
 				</div>
 				<div id="va_exp_prog_text" class="va-prog-text"></div>
 			</div>
-			<div id="va_csv_msg" class="va-msg"></div>
 		</div>
 
 		<div id="va_instr" class="va-instr-wrap">
 			<h2>📖 <?php echo esc_html( vawc_t( 'Інструкції', 'Instructions' ) ); ?></h2>
 			<?php vawc_render_instructions(); ?>
 		</div>
-		<?php vawc_render_remote_footer( $force_footer ); ?>
+		<?php vawc_render_remote_footer( false ); ?>
 	</div>
 	<?php
 }
@@ -745,6 +750,10 @@ function vawc_import_mapped_rows( array $mapped_rows, $opts = array() ) {
 	$mode           = isset( $opts['mode'] ) && in_array( $opts['mode'], array( 'create', 'id', 'sku' ), true ) ? $opts['mode'] : 'create';
 	$create_missing = ! isset( $opts['create_missing'] ) || (bool) $opts['create_missing'];
 	$row_offset     = isset( $opts['row_offset'] ) ? max( 0, (int) $opts['row_offset'] ) : 0;
+	$img_opts       = array(
+		'folder'    => isset( $opts['img_folder'] ) && function_exists( 'vawc_sanitize_upload_folder' ) ? vawc_sanitize_upload_folder( $opts['img_folder'] ) : '',
+		'no_thumbs' => ! isset( $opts['no_thumbs'] ) || (bool) $opts['no_thumbs'],
+	);
 
 	if ( function_exists( 'wp_raise_memory_limit' ) ) {
 		@wp_raise_memory_limit( 'admin' );
@@ -756,14 +765,15 @@ function vawc_import_mapped_rows( array $mapped_rows, $opts = array() ) {
 		wp_defer_term_counting( true );
 	}
 
-	$created   = 0;
-	$updated   = 0;
-	$skipped   = 0;
-	$failed    = 0;
-	$processed = 0;
-	$errors    = array();
-	$warnings  = array();
-	$stopped   = false;
+	$created      = 0;
+	$updated      = 0;
+	$skipped      = 0;
+	$failed       = 0;
+	$processed    = 0;
+	$imported_ids = array();
+	$errors       = array();
+	$warnings     = array();
+	$stopped      = false;
 
 	try {
 		foreach ( $mapped_rows as $idx => $item ) {
@@ -784,7 +794,7 @@ function vawc_import_mapped_rows( array $mapped_rows, $opts = array() ) {
 					continue;
 				}
 				if ( '__images' === $key ) {
-					$urls = array_merge( $urls, array_filter( array_map( 'trim', explode( ',', $v ) ) ) );
+					$urls = array_merge( $urls, array_filter( array_map( 'trim', preg_split( '/[\r\n,;|]+/u', $v ) ) ) );
 				} else {
 					$data[ $key ] = $v;
 				}
@@ -805,7 +815,7 @@ function vawc_import_mapped_rows( array $mapped_rows, $opts = array() ) {
 			}
 
 			if ( $target_id > 0 && function_exists( 'vawc_update_item' ) ) {
-				$res = vawc_update_item( $target_id, array( 'data' => $data, 'rep' => array(), 'custom' => array() ), $urls );
+				$res = vawc_update_item( $target_id, array( 'data' => $data, 'rep' => array(), 'custom' => array() ), $urls, $img_opts );
 				if ( is_wp_error( $res ) ) {
 					$failed++;
 					if ( count( $errors ) < 20 ) {
@@ -814,6 +824,7 @@ function vawc_import_mapped_rows( array $mapped_rows, $opts = array() ) {
 					continue;
 				}
 				$updated++;
+				$imported_ids[] = (int) $target_id;
 				if ( ! empty( $res['warnings'] ) ) {
 					foreach ( (array) $res['warnings'] as $w ) {
 						if ( count( $warnings ) < 20 ) {
@@ -838,7 +849,7 @@ function vawc_import_mapped_rows( array $mapped_rows, $opts = array() ) {
 				$stopped = true;
 				break;
 			}
-			$res = vawc_create_item( array( 'data' => $data, 'rep' => array(), 'custom' => array() ), array(), $urls );
+			$res = vawc_create_item( array( 'data' => $data, 'rep' => array(), 'custom' => array() ), array(), $urls, $img_opts );
 			if ( is_wp_error( $res ) ) {
 				$failed++;
 				if ( count( $errors ) < 20 ) {
@@ -847,6 +858,9 @@ function vawc_import_mapped_rows( array $mapped_rows, $opts = array() ) {
 				continue;
 			}
 			$created++;
+			if ( ! empty( $res['id'] ) ) {
+				$imported_ids[] = (int) $res['id'];
+			}
 			if ( ! empty( $res['warnings'] ) ) {
 				foreach ( (array) $res['warnings'] as $w ) {
 					if ( count( $warnings ) < 20 ) {
@@ -870,6 +884,7 @@ function vawc_import_mapped_rows( array $mapped_rows, $opts = array() ) {
 		'updated'   => $updated,
 		'skipped'   => $skipped,
 		'failed'    => $failed,
+		'ids'       => array_values( array_unique( array_filter( array_map( 'absint', $imported_ids ) ) ) ),
 		'warnings'  => $warnings,
 		'errors'    => $errors,
 		'stopped'   => $stopped,
@@ -934,15 +949,61 @@ add_action( 'wp_ajax_vawc_import_batch', function () {
 	$mode           = isset( $_POST['mode'] ) ? sanitize_key( wp_unslash( $_POST['mode'] ) ) : 'create';
 	$create_missing = ! isset( $_POST['create_missing'] ) || '0' !== (string) wp_unslash( $_POST['create_missing'] );
 	$row_offset     = isset( $_POST['row_offset'] ) ? absint( $_POST['row_offset'] ) : 0;
+	$token          = isset( $_POST['import_token'] ) ? preg_replace( '/[^a-zA-Z0-9_-]/', '', (string) wp_unslash( $_POST['import_token'] ) ) : '';
+	$img_folder     = isset( $_POST['img_folder'] ) ? sanitize_text_field( wp_unslash( $_POST['img_folder'] ) ) : '';
+	$no_thumbs      = ! isset( $_POST['no_thumbs'] ) || '0' !== (string) wp_unslash( $_POST['no_thumbs'] );
 	$res = vawc_import_mapped_rows( $rows, array(
 		'mode'           => $mode,
 		'create_missing' => $create_missing,
 		'row_offset'     => $row_offset,
+		'img_folder'     => $img_folder,
+		'no_thumbs'      => $no_thumbs,
 	) );
 	if ( is_wp_error( $res ) ) {
 		wp_send_json_error( $res->get_error_message() );
 	}
+	if ( '' !== $token && ! empty( $res['ids'] ) ) {
+		$tkey = 'vawc_imp_' . get_current_user_id() . '_' . substr( $token, 0, 32 );
+		$prev = get_transient( $tkey );
+		$all  = array_values( array_unique( array_merge( is_array( $prev ) ? $prev : array(), $res['ids'] ) ) );
+		set_transient( $tkey, $all, 12 * HOUR_IN_SECONDS );
+	}
 	wp_send_json_success( $res );
+} );
+
+add_action( 'pre_get_posts', function ( $q ) {
+	if ( ! is_admin() || ! $q->is_main_query() || empty( $_GET['vawc_imp'] ) ) {
+		return;
+	}
+	if ( 'product' !== $q->get( 'post_type' ) ) {
+		return;
+	}
+	$token = preg_replace( '/[^a-zA-Z0-9_-]/', '', (string) wp_unslash( $_GET['vawc_imp'] ) );
+	$ids   = $token ? get_transient( 'vawc_imp_' . get_current_user_id() . '_' . substr( $token, 0, 32 ) ) : false;
+	if ( is_array( $ids ) && ! empty( $ids ) ) {
+		$q->set( 'post__in', array_map( 'absint', $ids ) );
+		$q->set( 'orderby', 'post__in' );
+	} else {
+		$q->set( 'post__in', array( 0 ) );
+	}
+} );
+
+add_action( 'admin_notices', function () {
+	if ( empty( $_GET['vawc_imp'] ) || ! function_exists( 'get_current_screen' ) ) {
+		return;
+	}
+	$scr = get_current_screen();
+	if ( ! $scr || 'edit-product' !== $scr->id ) {
+		return;
+	}
+	$token = preg_replace( '/[^a-zA-Z0-9_-]/', '', (string) wp_unslash( $_GET['vawc_imp'] ) );
+	$ids   = $token ? get_transient( 'vawc_imp_' . get_current_user_id() . '_' . substr( $token, 0, 32 ) ) : false;
+	$cnt   = is_array( $ids ) ? count( $ids ) : 0;
+	$all_u = admin_url( 'edit.php?post_type=product' );
+	echo '<div class="notice notice-info is-dismissible"><p>';
+	echo esc_html( sprintf( vawc_t( 'Показано лише щойно імпортовані товари (%d шт.).', 'Showing only newly imported products (%d items).' ), $cnt ) );
+	echo ' <a class="button button-small" href="' . esc_url( $all_u ) . '">' . esc_html( vawc_t( 'Показати всі товари', 'Show all products' ) ) . '</a>';
+	echo '</p></div>';
 } );
 
 add_action( 'wp_ajax_vawc_import', function () {

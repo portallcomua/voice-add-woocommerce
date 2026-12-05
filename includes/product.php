@@ -266,8 +266,8 @@ function vawc_csv_target_defs() {
 	}
 	$out[] = array(
 		'key'     => '__images',
-		'label'   => vawc_t( 'Зображення (URL через кому)', 'Images (comma-separated URLs)' ),
-		'aliases' => array( 'images', 'image', 'фото', 'зображення', 'картинки', 'pictures', 'gallery' ),
+		'label'   => vawc_t( 'Зображення / Фото (URL або назва файлу)', 'Images (URL or filename)' ),
+		'aliases' => array( 'images', 'image', 'фото', 'зображення', 'картинки', 'pictures', 'img', 'фотографії', 'фотографія', 'картинка', 'gallery', 'галерея', 'photo', 'photos', 'изображения', 'обкладинка', 'thumbnail', 'image url', 'image urls' ),
 	);
 	foreach ( vawc_attr_defs() as $a ) {
 		$out[] = array(
@@ -295,6 +295,19 @@ function vawc_csv_extra_aliases() {
 		'зображення'       => '__images',
 		'картинки'         => '__images',
 		'pictures'         => '__images',
+		'img'              => '__images',
+		'фотографії'       => '__images',
+		'фотографія'       => '__images',
+		'картинка'         => '__images',
+		'gallery'          => '__images',
+		'галерея'          => '__images',
+		'photo'            => '__images',
+		'photos'           => '__images',
+		'изображения'      => '__images',
+		'обкладинка'       => '__images',
+		'thumbnail'        => '__images',
+		'image url'        => '__images',
+		'image urls'       => '__images',
 		'користувач'       => '__author',
 		'ористувач'        => '__author',
 		'пользователь'     => '__author',
@@ -432,24 +445,470 @@ function vawc_csv_export_rows( $cols, $limit = -1, $offset = 0 ) {
 	return $rows;
 }
 
-function vawc_resolve_or_sideload_images( $pid, $urls ) {
+function vawc_sanitize_upload_folder( $folder ) {
+	$folder = str_replace( '\\', '/', trim( (string) $folder ) );
+	$folder = preg_replace( '#^/?(?:wp-content/)?uploads/#i', '', $folder );
+	$parts  = array();
+	foreach ( explode( '/', $folder ) as $seg ) {
+		$seg = trim( (string) $seg );
+		if ( '' === $seg || '.' === $seg || '..' === $seg ) {
+			continue;
+		}
+		$seg = preg_replace( '/[\x00-\x1f<>:"|?*]/', '', $seg );
+		if ( '' !== $seg ) {
+			$parts[] = $seg;
+		}
+	}
+	return implode( '/', $parts );
+}
+
+function vawc_upload_folders() {
+	$up = wp_upload_dir();
+	if ( empty( $up['basedir'] ) || ! is_dir( $up['basedir'] ) ) {
+		return array();
+	}
+	$basedir = rtrim( str_replace( '\\', '/', $up['basedir'] ), '/' );
+	$skip    = array( 'wc-logs', 'woocommerce_uploads', 'hivepress', 'cache', 'tmp', 'backup', 'backups', 'et_temp' );
+	$found   = array();
+	$lv1     = @scandir( $basedir );
+	if ( is_array( $lv1 ) ) {
+		foreach ( $lv1 as $d1 ) {
+			if ( '.' === $d1 || '..' === $d1 || '.' === $d1[0] ) {
+				continue;
+			}
+			if ( preg_match( '/^\d{4}$/', $d1 ) || in_array( strtolower( $d1 ), $skip, true ) ) {
+				continue;
+			}
+			$p1 = $basedir . '/' . $d1;
+			if ( ! is_dir( $p1 ) ) {
+				continue;
+			}
+			$found[] = $d1;
+			$lv2     = @scandir( $p1 );
+			if ( is_array( $lv2 ) ) {
+				foreach ( $lv2 as $d2 ) {
+					if ( '.' === $d2 || '..' === $d2 || '.' === $d2[0] || in_array( strtolower( $d2 ), $skip, true ) ) {
+						continue;
+					}
+					if ( is_dir( $p1 . '/' . $d2 ) ) {
+						$found[] = $d1 . '/' . $d2;
+						if ( count( $found ) >= 80 ) {
+							break 2;
+						}
+					}
+				}
+			}
+			if ( count( $found ) >= 80 ) {
+				break;
+			}
+		}
+	}
+	natcasesort( $found );
+	return array_values( array_unique( $found ) );
+}
+
+function vawc_minimal_image_metadata( $file, $basedir = '' ) {
+	$rel = function_exists( '_wp_relative_upload_path' ) ? _wp_relative_upload_path( $file ) : '';
+	if ( '' === $rel && '' !== $basedir ) {
+		$nf = str_replace( '\\', '/', $file );
+		$nb = rtrim( str_replace( '\\', '/', $basedir ), '/' ) . '/';
+		if ( 0 === strpos( $nf, $nb ) ) {
+			$rel = substr( $nf, strlen( $nb ) );
+		}
+	}
+	if ( '' === $rel ) {
+		$rel = wp_basename( $file );
+	}
+	$size = @getimagesize( $file );
+	return array(
+		'width'    => ( is_array( $size ) && ! empty( $size[0] ) ) ? (int) $size[0] : 0,
+		'height'   => ( is_array( $size ) && ! empty( $size[1] ) ) ? (int) $size[1] : 0,
+		'file'     => $rel,
+		'filesize' => @is_file( $file ) ? (int) @filesize( $file ) : 0,
+		'sizes'    => array(),
+	);
+}
+
+function vawc_folder_disk_index( $dir ) {
+	static $idx = array();
+	$dir = rtrim( str_replace( '\\', '/', (string) $dir ), '/' );
+	if ( isset( $idx[ $dir ] ) ) {
+		return $idx[ $dir ];
+	}
+	$exact = array();
+	$stem  = array();
+	if ( is_dir( $dir ) ) {
+		$entries = @scandir( $dir );
+		if ( is_array( $entries ) ) {
+			foreach ( $entries as $fn ) {
+				if ( '.' === $fn || '..' === $fn || '.' === $fn[0] ) {
+					continue;
+				}
+				if ( ! preg_match( '/\.(?:jpe?g|png|gif|webp|avif|bmp)$/i', $fn ) ) {
+					continue;
+				}
+				$full = $dir . '/' . $fn;
+				if ( ! is_file( $full ) ) {
+					continue;
+				}
+				$low = function_exists( 'mb_strtolower' ) ? mb_strtolower( $fn, 'UTF-8' ) : strtolower( $fn );
+				$exact[ $low ] = $full;
+				$is_crop = (bool) preg_match( '/-(?:\d+x\d+|scaled|rotated)\.[a-z0-9]{2,5}$/i', $fn );
+				$st = pathinfo( $fn, PATHINFO_FILENAME );
+				$st_low = function_exists( 'mb_strtolower' ) ? mb_strtolower( $st, 'UTF-8' ) : strtolower( $st );
+				if ( '' !== $st_low && ( ! $is_crop || ! isset( $stem[ $st_low ] ) ) ) {
+					$stem[ $st_low ] = $full;
+				}
+			}
+		}
+	}
+	$idx[ $dir ] = array( 'exact' => $exact, 'stem' => $stem );
+	return $idx[ $dir ];
+}
+
+function vawc_register_disk_attachment( $disk_cand, $pid, $basedir, $no_thumbs ) {
+	global $wpdb;
+	$disk_cand = str_replace( '\\', '/', (string) $disk_cand );
+	$basedir   = rtrim( str_replace( '\\', '/', (string) $basedir ), '/' );
+	$rel_disk  = function_exists( '_wp_relative_upload_path' ) ? _wp_relative_upload_path( $disk_cand ) : '';
+	if ( '' === $rel_disk && 0 === strpos( $disk_cand, $basedir . '/' ) ) {
+		$rel_disk = substr( $disk_cand, strlen( $basedir ) + 1 );
+	}
+	if ( '' !== $rel_disk ) {
+		$eid = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT p.ID FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE p.post_type = 'attachment' AND p.post_status != 'trash' AND pm.meta_key = '_wp_attached_file' AND pm.meta_value = %s ORDER BY p.ID DESC LIMIT 1",
+				$rel_disk
+			)
+		);
+		if ( $eid > 0 ) {
+			return $eid;
+		}
+	}
+	$ft  = wp_check_filetype( $disk_cand, null );
+	$aid = wp_insert_attachment(
+		array(
+			'post_mime_type' => ! empty( $ft['type'] ) ? $ft['type'] : 'image/jpeg',
+			'post_title'     => sanitize_text_field( pathinfo( $disk_cand, PATHINFO_FILENAME ) ),
+			'post_status'    => 'inherit',
+		),
+		$disk_cand,
+		absint( $pid )
+	);
+	if ( $aid && ! is_wp_error( $aid ) ) {
+		if ( $no_thumbs ) {
+			wp_update_attachment_metadata( $aid, vawc_minimal_image_metadata( $disk_cand, $basedir ) );
+		} else {
+			require_once ABSPATH . 'wp-admin/includes/image.php';
+			wp_update_attachment_metadata( $aid, wp_generate_attachment_metadata( $aid, $disk_cand ) );
+		}
+		return (int) $aid;
+	}
+	return 0;
+}
+
+function vawc_find_existing_attachment( $ref, $pid = 0, $img_opts = array() ) {
+	static $cache = array();
+	$raw = trim( (string) $ref, " \t\n\r\0\x0B\"'" );
+	if ( '' === $raw ) {
+		return 0;
+	}
+	$img_folder = ! empty( $img_opts['folder'] ) ? vawc_sanitize_upload_folder( $img_opts['folder'] ) : '';
+	$no_thumbs  = ! empty( $img_opts['no_thumbs'] );
+	$ckey       = $img_folder . '|' . ( $no_thumbs ? '1' : '0' ) . '|' . $raw;
+	if ( isset( $cache[ $ckey ] ) ) {
+		return $cache[ $ckey ];
+	}
+	global $wpdb;
+
+	// 1. Числовий ID вкладення
+	if ( ctype_digit( $raw ) ) {
+		$cand_id = absint( $raw );
+		$att     = $cand_id ? get_post( $cand_id ) : null;
+		if ( $att && 'attachment' === $att->post_type && 'trash' !== $att->post_status ) {
+			$cache[ $ckey ] = $cand_id;
+			return $cand_id;
+		}
+	}
+
+	$no_q = preg_replace( '/[?#].*$/', '', $raw );
+	$dec  = rawurldecode( $no_q );
+
+	// 2. Пошук через attachment_url_to_postid (разом з варіантами http/https)
+	if ( preg_match( '#^https?://#i', $no_q ) ) {
+		$url_cands = array( $no_q );
+		if ( $dec !== $no_q ) {
+			$url_cands[] = $dec;
+		}
+		$flipped = ( 0 === stripos( $no_q, 'https://' ) )
+			? preg_replace( '#^https://#i', 'http://', $no_q )
+			: preg_replace( '#^http://#i', 'https://', $no_q );
+		$url_cands[] = $flipped;
+		foreach ( $url_cands as $uc ) {
+			$eid = (int) attachment_url_to_postid( $uc );
+			if ( $eid > 0 ) {
+				$cache[ $ckey ] = $eid;
+				return $eid;
+			}
+		}
+	}
+
+	// 3. Відносний шлях в uploads, вибрана папка фото або витяг після /uploads/
+	$base      = wp_basename( $no_q );
+	$base_dec  = wp_basename( $dec );
+	$lower_dec = function_exists( 'mb_strtolower' ) ? mb_strtolower( $base_dec, 'UTF-8' ) : strtolower( $base_dec );
+	$rel_cands = array();
+	if ( preg_match( '#/wp-content/uploads/(.+)$#i', $no_q, $um ) || preg_match( '#/uploads/(.+)$#i', $no_q, $um ) ) {
+		$rel_cands[] = ltrim( $um[1], '/' );
+		$rel_cands[] = ltrim( rawurldecode( $um[1] ), '/' );
+	} elseif ( ! preg_match( '#^https?://#i', $no_q ) && false !== strpos( $no_q, '/' ) ) {
+		$trimmed_rel = ltrim( preg_replace( '#^/?wp-content/uploads/#i', '', $no_q ), '/' );
+		if ( '' !== $trimmed_rel ) {
+			$rel_cands[] = $trimmed_rel;
+			$rel_cands[] = rawurldecode( $trimmed_rel );
+		}
+	}
+	if ( '' !== $img_folder ) {
+		foreach ( array( $base_dec, $base, sanitize_file_name( $base_dec ), $lower_dec ) as $fb ) {
+			if ( '' !== $fb ) {
+				$rel_cands[] = $img_folder . '/' . ltrim( $fb, '/' );
+			}
+		}
+	}
+	$rel_cands = array_values( array_unique( array_filter( $rel_cands ) ) );
+	foreach ( $rel_cands as $rel ) {
+		$eid = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT p.ID FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE p.post_type = 'attachment' AND p.post_status != 'trash' AND pm.meta_key = '_wp_attached_file' AND pm.meta_value = %s ORDER BY p.ID DESC LIMIT 1",
+				$rel
+			)
+		);
+		if ( $eid > 0 ) {
+			$cache[ $ckey ] = $eid;
+			return $eid;
+		}
+	}
+
+	$fn_cands = array();
+	foreach ( array( $base, $base_dec, sanitize_file_name( $base_dec ), $lower_dec ) as $bc ) {
+		if ( '' !== $bc && ! in_array( $bc, $fn_cands, true ) ) {
+			$fn_cands[] = $bc;
+		}
+		$unscaled = preg_replace( '/-(?:scaled|rotated|e\d+|\d+x\d+)(\.[a-z0-9]{2,5})$/i', '$1', $bc );
+		if ( $unscaled && $unscaled !== $bc && ! in_array( $unscaled, $fn_cands, true ) ) {
+			$fn_cands[] = $unscaled;
+		}
+	}
+	$stem    = pathinfo( $base_dec, PATHINFO_FILENAME );
+	$up      = wp_upload_dir();
+	$basedir = ! empty( $up['basedir'] ) ? rtrim( str_replace( '\\', '/', $up['basedir'] ), '/' ) : '';
+
+	// 3b. Пріоритет вибраної папки фото на диску (наприклад uploads/books/), щоб уникнути старих дублів у Медіатеці
+	if ( '' !== $basedir && '' !== $img_folder ) {
+		$disk_cand = '';
+		foreach ( $rel_cands as $rel ) {
+			if ( 0 === strpos( $rel, $img_folder . '/' ) ) {
+				$try = $basedir . '/' . ltrim( $rel, '/' );
+				if ( file_exists( $try ) && is_file( $try ) ) {
+					$disk_cand = $try;
+					break;
+				}
+			}
+		}
+		if ( '' === $disk_cand ) {
+			$fidx = vawc_folder_disk_index( $basedir . '/' . $img_folder );
+			foreach ( $fn_cands as $fn ) {
+				$fn_low = function_exists( 'mb_strtolower' ) ? mb_strtolower( $fn, 'UTF-8' ) : strtolower( $fn );
+				if ( isset( $fidx['exact'][ $fn_low ] ) ) {
+					$disk_cand = $fidx['exact'][ $fn_low ];
+					break;
+				}
+			}
+			if ( '' === $disk_cand && '' !== $stem ) {
+				$stem_low = function_exists( 'mb_strtolower' ) ? mb_strtolower( $stem, 'UTF-8' ) : strtolower( $stem );
+				$slug_low = strtolower( sanitize_title( $stem ) );
+				if ( isset( $fidx['stem'][ $stem_low ] ) ) {
+					$disk_cand = $fidx['stem'][ $stem_low ];
+				} elseif ( isset( $fidx['stem'][ $slug_low ] ) ) {
+					$disk_cand = $fidx['stem'][ $slug_low ];
+				}
+			}
+		}
+		if ( '' !== $disk_cand ) {
+			$reg_id = vawc_register_disk_attachment( $disk_cand, $pid, $basedir, $no_thumbs );
+			if ( $reg_id > 0 ) {
+				$cache[ $ckey ] = $reg_id;
+				return $reg_id;
+			}
+		}
+	}
+
+	// 4. Пошук у Медіатеці за назвою файлу (_wp_attached_file / guid / -scaled / slug / post_title)
+	foreach ( $fn_cands as $fn ) {
+		$like_tail = '%/' . $wpdb->esc_like( $fn );
+		$eid       = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT p.ID FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE p.post_type = 'attachment' AND p.post_status != 'trash' AND pm.meta_key = '_wp_attached_file' AND (pm.meta_value = %s OR pm.meta_value LIKE %s) ORDER BY p.ID DESC LIMIT 1",
+				$fn,
+				$like_tail
+			)
+		);
+		if ( $eid > 0 ) {
+			$cache[ $ckey ] = $eid;
+			return $eid;
+		}
+		if ( preg_match( '/^(.+)(\.[a-z0-9]{2,5})$/i', $fn, $em ) ) {
+			$scaled_fn   = $em[1] . '-scaled' . $em[2];
+			$scaled_tail = '%/' . $wpdb->esc_like( $scaled_fn );
+			$eid         = (int) $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT p.ID FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE p.post_type = 'attachment' AND p.post_status != 'trash' AND pm.meta_key = '_wp_attached_file' AND (pm.meta_value = %s OR pm.meta_value LIKE %s) ORDER BY p.ID DESC LIMIT 1",
+					$scaled_fn,
+					$scaled_tail
+				)
+			);
+			if ( $eid > 0 ) {
+				$cache[ $ckey ] = $eid;
+				return $eid;
+			}
+		}
+		$eid = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'attachment' AND post_status != 'trash' AND guid LIKE %s ORDER BY ID DESC LIMIT 1",
+				$like_tail
+			)
+		);
+		if ( $eid > 0 ) {
+			$cache[ $ckey ] = $eid;
+			return $eid;
+		}
+	}
+
+	// 5. Пошук за назвою без розширення (post_name / post_title або файл з будь-яким розширенням)
+	if ( '' !== $stem && strlen( $stem ) >= 2 ) {
+		$slug_stem = sanitize_title( $stem );
+		$eid       = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'attachment' AND post_status != 'trash' AND post_mime_type LIKE 'image/%%' AND (post_name = %s OR post_title = %s OR post_title = %s) ORDER BY ID DESC LIMIT 1",
+				$slug_stem,
+				$stem,
+				$base_dec
+			)
+		);
+		if ( $eid > 0 ) {
+			$cache[ $ckey ] = $eid;
+			return $eid;
+		}
+		if ( false === strpos( $base_dec, '.' ) ) {
+			$eid = (int) $wpdb->get_var(
+				$wpdb->prepare(
+					"SELECT p.ID FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE p.post_type = 'attachment' AND p.post_status != 'trash' AND p.post_mime_type LIKE 'image/%%' AND pm.meta_key = '_wp_attached_file' AND (pm.meta_value LIKE %s OR pm.meta_value LIKE %s) ORDER BY p.ID DESC LIMIT 1",
+					$wpdb->esc_like( $stem ) . '.%',
+					'%/' . $wpdb->esc_like( $stem ) . '.%'
+				)
+			);
+			if ( $eid > 0 ) {
+				$cache[ $ckey ] = $eid;
+				return $eid;
+			}
+		}
+	}
+
+	// 6. Якщо файл фізично лежить у wp-content/uploads/ (за відносним шляхом або в корені uploads), але ще не зареєстрований — реєструємо без дублів
+	if ( '' !== $basedir ) {
+		$disk_cand = '';
+		foreach ( $rel_cands as $rel ) {
+			$try = $basedir . '/' . ltrim( $rel, '/' );
+			if ( file_exists( $try ) && is_file( $try ) ) {
+				$disk_cand = $try;
+				break;
+			}
+		}
+		if ( '' === $disk_cand && ! preg_match( '#^https?://#i', $no_q ) ) {
+			foreach ( $fn_cands as $fn ) {
+				$try = $basedir . '/' . ltrim( $fn, '/' );
+				if ( file_exists( $try ) && is_file( $try ) ) {
+					$disk_cand = $try;
+					break;
+				}
+			}
+		}
+		if ( '' !== $disk_cand ) {
+			$reg_id = vawc_register_disk_attachment( $disk_cand, $pid, $basedir, $no_thumbs );
+			if ( $reg_id > 0 ) {
+				$cache[ $ckey ] = $reg_id;
+				return $reg_id;
+			}
+		}
+	}
+
+	$cache[ $ckey ] = 0;
+	return 0;
+}
+
+function vawc_resolve_or_sideload_images( $pid, $urls, &$warnings = null, $img_opts = array() ) {
 	require_once ABSPATH . 'wp-admin/includes/file.php';
 	require_once ABSPATH . 'wp-admin/includes/media.php';
 	require_once ABSPATH . 'wp-admin/includes/image.php';
-	$ids = array();
-	foreach ( array_slice( (array) $urls, 0, 10 ) as $url ) {
-		$url = esc_url_raw( trim( $url ) );
-		if ( ! $url ) {
+	$img_folder = ! empty( $img_opts['folder'] ) ? vawc_sanitize_upload_folder( $img_opts['folder'] ) : '';
+	$no_thumbs  = ! empty( $img_opts['no_thumbs'] );
+	$ids        = array();
+	$pending_dl = array();
+
+	foreach ( array_slice( (array) $urls, 0, 10 ) as $ref ) {
+		$ref = trim( (string) $ref );
+		if ( '' === $ref ) {
 			continue;
 		}
-		$existing = attachment_url_to_postid( $url );
+		$existing = vawc_find_existing_attachment( $ref, $pid, $img_opts );
 		if ( $existing > 0 ) {
 			$ids[] = (int) $existing;
 			continue;
 		}
-		$id = media_sideload_image( $url, $pid, null, 'id' );
-		if ( ! is_wp_error( $id ) && $id ) {
-			$ids[] = (int) $id;
+		if ( preg_match( '#^https?://#i', $ref ) ) {
+			$pending_dl[] = $ref;
+		} elseif ( is_array( $warnings ) ) {
+			$warnings[] = vawc_t( 'Фото не знайдено на сайті: ', 'Image not found on site: ' ) . $ref;
+		}
+	}
+
+	if ( $pending_dl ) {
+		$dir_cb = null;
+		if ( '' !== $img_folder ) {
+			$dir_cb = function ( $dirs ) use ( $img_folder ) {
+				$sub = '/' . $img_folder;
+				$dirs['subdir'] = $sub;
+				$dirs['path']   = rtrim( $dirs['basedir'], '/\\' ) . $sub;
+				$dirs['url']    = rtrim( $dirs['baseurl'], '/' ) . $sub;
+				wp_mkdir_p( $dirs['path'] );
+				return $dirs;
+			};
+			add_filter( 'upload_dir', $dir_cb );
+		}
+		if ( $no_thumbs ) {
+			add_filter( 'intermediate_image_sizes_advanced', '__return_empty_array', 999 );
+			add_filter( 'fallback_intermediate_image_sizes', '__return_empty_array', 999 );
+			add_filter( 'big_image_size_threshold', '__return_false', 999 );
+		}
+		try {
+			foreach ( $pending_dl as $ref ) {
+				$url = esc_url_raw( $ref );
+				$id  = $url ? media_sideload_image( $url, $pid, null, 'id' ) : new WP_Error( 'bad_url', 'Invalid URL' );
+				if ( ! is_wp_error( $id ) && $id ) {
+					$ids[] = (int) $id;
+				} elseif ( is_array( $warnings ) ) {
+					$warnings[] = vawc_t( 'Не вдалося завантажити фото: ', 'Could not load image: ' ) . $ref . ( is_wp_error( $id ) ? ' (' . $id->get_error_message() . ')' : '' );
+				}
+			}
+		} finally {
+			if ( $dir_cb ) {
+				remove_filter( 'upload_dir', $dir_cb );
+			}
+			if ( $no_thumbs ) {
+				remove_filter( 'intermediate_image_sizes_advanced', '__return_empty_array', 999 );
+				remove_filter( 'fallback_intermediate_image_sizes', '__return_empty_array', 999 );
+				remove_filter( 'big_image_size_threshold', '__return_false', 999 );
+			}
 		}
 	}
 	return $ids;
@@ -550,7 +1009,7 @@ function vawc_combos( $axes, $cap = 100 ) {
 	return $combos;
 }
 
-function vawc_create_item( $p, $imgs = array(), $urls = array() ) {
+function vawc_create_item( $p, $imgs = array(), $urls = array(), $img_opts = array() ) {
 	if ( ! class_exists( 'WC_Product_Simple' ) ) {
 		return new WP_Error( 'wc', vawc_t( 'WooCommerce не активний', 'WooCommerce is not active' ) );
 	}
@@ -701,7 +1160,7 @@ function vawc_create_item( $p, $imgs = array(), $urls = array() ) {
 			$warn[] = vawc_t( 'Користувача не знайдено (призначено поточного): ', 'User not found (assigned current): ' ) . sanitize_text_field( $d['__author'] );
 		}
 	}
-	$aids = array_merge( vawc_save_images( $pid, $imgs ), vawc_resolve_or_sideload_images( $pid, $urls ) );
+	$aids = array_merge( vawc_save_images( $pid, $imgs ), vawc_resolve_or_sideload_images( $pid, $urls, $warn, $img_opts ) );
 	if ( $aids ) {
 		$product->set_image_id( $aids[0] );
 		if ( count( $aids ) > 1 ) {
@@ -798,7 +1257,7 @@ function vawc_create_item( $p, $imgs = array(), $urls = array() ) {
 
 
 /** Оновлення існуючого товару WooCommerce (за ID або SKU). */
-function vawc_update_item( $pid, $p, $urls = array() ) {
+function vawc_update_item( $pid, $p, $urls = array(), $img_opts = array() ) {
 	if ( ! function_exists( 'wc_get_product' ) ) {
 		return new WP_Error( 'wc', vawc_t( 'WooCommerce не активний', 'WooCommerce is not active' ) );
 	}
@@ -887,15 +1346,19 @@ function vawc_update_item( $pid, $p, $urls = array() ) {
 		}
 		$product->set_attributes( $existing_attrs );
 	}
-	// Фото (лише якщо передано нові URL, що відрізняються від поточних)
+	// Фото (URL, відносні шляхи, ID або назви файлів із медіатеки)
 	if ( ! empty( $urls ) ) {
-		$cur_urls = vawc_product_image_urls( $product );
-		$norm_in  = array_values( array_filter( array_map( 'esc_url_raw', $urls ) ) );
-		if ( $norm_in && $norm_in !== $cur_urls ) {
-			$aids = vawc_resolve_or_sideload_images( $pid, $norm_in );
-			if ( $aids ) {
-				$product->set_image_id( $aids[0] );
-				$product->set_gallery_image_ids( count( $aids ) > 1 ? array_slice( $aids, 1 ) : array() );
+		$clean_refs = array_values( array_filter( array_map( function ( $u ) {
+			return trim( (string) $u, " \t\n\r\0\x0B\"'" );
+		}, (array) $urls ) ) );
+		if ( $clean_refs ) {
+			$cur_urls = vawc_product_image_urls( $product );
+			if ( $clean_refs !== $cur_urls ) {
+				$aids = vawc_resolve_or_sideload_images( $pid, $clean_refs, $warn, $img_opts );
+				if ( $aids ) {
+					$product->set_image_id( $aids[0] );
+					$product->set_gallery_image_ids( count( $aids ) > 1 ? array_slice( $aids, 1 ) : array() );
+				}
 			}
 		}
 	}

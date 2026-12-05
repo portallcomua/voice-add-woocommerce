@@ -279,30 +279,69 @@ vawc_updater();
 function vawc_hub_url() { return untrailingslashit( VAWC_HUB ); }
 function vawc_paybox_url() { return vawc_hub_url(); }
 
+function vawc_extend_timeout( $seconds = 120 ) {
+	if ( function_exists( 'set_time_limit' ) ) {
+		@set_time_limit( (int) $seconds ); // phpcs:ignore
+	}
+}
+
+function vawc_sync_error( $set = null ) {
+	static $error = '';
+	if ( null !== $set ) {
+		$error = (string) $set;
+	}
+	return $error;
+}
+
 function vawc_service_info( $force = false ) {
+	static $req_cache = array();
 	$locale = vawc_en() ? 'en' : 'uk';
 	$key    = 'vawc_service_info_' . $locale;
+	if ( ! $force && isset( $req_cache[ $locale ] ) && is_array( $req_cache[ $locale ] ) ) {
+		return $req_cache[ $locale ];
+	}
+	$saved_all = get_option( 'vawc_service_info_saved', array() );
+	$saved     = ( is_array( $saved_all ) && ! empty( $saved_all[ $locale ] ) && is_array( $saved_all[ $locale ] ) ) ? $saved_all[ $locale ] : array();
 	if ( ! $force ) {
 		$cached = get_transient( $key );
-		if ( is_array( $cached ) ) {
+		if ( is_array( $cached ) && ! empty( $cached ) ) {
+			$req_cache[ $locale ] = $cached;
 			return $cached;
 		}
+		if ( '__fail' === $cached ) {
+			$req_cache[ $locale ] = $saved;
+			return $saved;
+		}
 	}
+	vawc_extend_timeout( 120 );
 	$url = add_query_arg( array(
 		'service' => 'voice-add-woocommerce',
 		'locale'  => $locale,
 		'email'   => sanitize_email( get_option( 'admin_email' ) ),
 	), vawc_paybox_url() . '/wp-json/upb/v1/service' );
-	$res = wp_remote_get( $url, array( 'timeout' => 8, 'redirection' => 2, 'headers' => array( 'Accept' => 'application/json' ) ) );
-	if ( ! is_wp_error( $res ) && 200 === (int) wp_remote_retrieve_response_code( $res ) ) {
+	$res = wp_remote_get( $url, array( 'timeout' => $force ? 15 : 10, 'redirection' => 2, 'headers' => array( 'Accept' => 'application/json' ) ) );
+	if ( ! is_wp_error( $res ) ) {
+		$code = (int) wp_remote_retrieve_response_code( $res );
 		$data = json_decode( wp_remote_retrieve_body( $res ), true );
-		if ( is_array( $data ) ) {
-			set_transient( $key, $data, 6 * HOUR_IN_SECONDS );
+		if ( 200 === $code && is_array( $data ) && ! empty( $data ) ) {
+			set_transient( $key, $data, 12 * HOUR_IN_SECONDS );
+			if ( ! is_array( $saved_all ) ) {
+				$saved_all = array();
+			}
+			$saved_all[ $locale ] = $data;
+			update_option( 'vawc_service_info_saved', $saved_all, false );
+			$req_cache[ $locale ] = $data;
 			return $data;
 		}
+		if ( '' === vawc_sync_error() ) {
+			vawc_sync_error( 'upb/v1/service HTTP ' . $code );
+		}
+	} elseif ( '' === vawc_sync_error() ) {
+		vawc_sync_error( 'upb/v1/service: ' . $res->get_error_message() );
 	}
-	set_transient( $key, array(), 15 * MINUTE_IN_SECONDS );
-	return array();
+	set_transient( $key, '__fail', MINUTE_IN_SECONDS );
+	$req_cache[ $locale ] = $saved;
+	return $saved;
 }
 
 function vawc_checkout_url() {
@@ -350,6 +389,14 @@ function vawc_site_domain() {
 }
 
 function vawc_pro_state( $force = false ) {
+	static $req_state = null;
+	if ( ! $force && null !== $req_state ) {
+		return $req_state;
+	}
+	if ( $force ) {
+		vawc_sync_error( '' );
+		delete_transient( 'vawc_pro_fail_cooldown' );
+	}
 	$email         = sanitize_email( get_option( 'admin_email' ) );
 	$domain        = vawc_site_domain();
 	$cache         = get_option( 'vawc_freemius_pro', array() );
@@ -359,34 +406,51 @@ function vawc_pro_state( $force = false ) {
 	$same_domain   = isset( $cache['domain'] ) && strtolower( (string) $cache['domain'] ) === strtolower( (string) $domain );
 	$verified_live = $same_email && $same_domain && ! empty( $cache['verified_live'] );
 	$valid_cached  = $verified_live && isset( $cache['state'] ) && in_array( $cache['state'], array( 'active', 'unlimited' ), true );
-	if ( ! $force && $verified_live && $checked && ( time() - $checked ) < 5 * MINUTE_IN_SECONDS ) {
+	$ttl           = $valid_cached ? HOUR_IN_SECONDS : MINUTE_IN_SECONDS;
+	if ( ! $force && $verified_live && $checked && ( time() - $checked ) < $ttl ) {
+		$req_state = $cache;
 		return $cache;
 	}
 	if ( ( ! $email || ! is_email( $email ) ) && '' === $domain ) {
-		return array( 'state' => 'free', 'expires' => 0, 'checked' => time(), 'email' => $email, 'domain' => $domain, 'verified_live' => false );
+		$req_state = array( 'state' => 'free', 'expires' => 0, 'checked' => time(), 'email' => $email, 'domain' => $domain, 'verified_live' => false );
+		return $req_state;
 	}
+	if ( ! $force && get_transient( 'vawc_pro_fail_cooldown' ) ) {
+		$req_state = ( $valid_cached && $checked && ( time() - $checked ) <= 7 * DAY_IN_SECONDS )
+			? $cache
+			: array( 'state' => 'free', 'expires' => 0, 'checked' => $checked, 'email' => $email, 'domain' => $domain, 'verified_live' => false );
+		return $req_state;
+	}
+	vawc_extend_timeout( 120 );
 	$body = array( 'service' => 'voice-add-woocommerce', 'domain' => $domain );
 	if ( $email && is_email( $email ) ) {
 		$body['email'] = $email;
 	}
 	$response = wp_remote_post( vawc_hub_url() . '/wp-json/upb/v1/license/status', array(
-		'timeout'     => 12,
+		'timeout'     => $force ? 15 : 10,
 		'redirection' => 2,
 		'headers'     => array( 'Accept' => 'application/json' ),
 		'body'        => $body,
 	) );
 	if ( is_wp_error( $response ) ) {
-		return $valid_cached && $checked && ( time() - $checked ) <= 7 * DAY_IN_SECONDS
+		vawc_sync_error( 'upb/v1/license/status: ' . $response->get_error_message() );
+		set_transient( 'vawc_pro_fail_cooldown', 1, MINUTE_IN_SECONDS );
+		$req_state = ( $valid_cached && $checked && ( time() - $checked ) <= 7 * DAY_IN_SECONDS )
 			? $cache
 			: array( 'state' => 'free', 'expires' => 0, 'checked' => $checked, 'email' => $email, 'domain' => $domain, 'verified_live' => false );
+		return $req_state;
 	}
 	$code = (int) wp_remote_retrieve_response_code( $response );
 	$data = json_decode( wp_remote_retrieve_body( $response ), true );
 	if ( 200 !== $code || ! is_array( $data ) || ! array_key_exists( 'valid', $data ) || ! array_key_exists( 'environment', $data ) ) {
-		return $valid_cached && $checked && ( time() - $checked ) <= 7 * DAY_IN_SECONDS
+		vawc_sync_error( 'upb/v1/license/status HTTP ' . $code );
+		set_transient( 'vawc_pro_fail_cooldown', 1, MINUTE_IN_SECONDS );
+		$req_state = ( $valid_cached && $checked && ( time() - $checked ) <= 7 * DAY_IN_SECONDS )
 			? $cache
 			: array( 'state' => 'free', 'expires' => 0, 'checked' => $checked, 'email' => $email, 'domain' => $domain, 'verified_live' => false );
+		return $req_state;
 	}
+	delete_transient( 'vawc_pro_fail_cooldown' );
 	$environment = isset( $data['environment'] ) ? strtolower( trim( (string) $data['environment'] ) ) : '';
 	$is_live = in_array( $environment, array( 'production', 'live', 'whitelist', 'privat_konvert', 'manual', 'gift', '0' ), true )
 		|| ( isset( $data['environment'] ) && 0 === $data['environment'] );
@@ -405,17 +469,27 @@ function vawc_pro_state( $force = false ) {
 		'verified_live' => true,
 	);
 	update_option( 'vawc_freemius_pro', $state, false );
+	$req_state = $state;
 	return $state;
 }
 
+/* Тимчасово закоментовано: оплата через Приват Конверт
 function vawc_ajax_privat_request() {
 	check_ajax_referer( 'vawc_privat_request', 'nonce' );
 	if ( ! current_user_can( 'vawc_use' ) ) {
 		wp_send_json_error( array( 'message' => vawc_t( 'Доступ заборонено.', 'Access denied.' ) ), 403 );
 	}
-	$info = vawc_service_info( true );
+	vawc_extend_timeout( 120 );
+	$info = vawc_service_info( false );
 	if ( empty( $info['privat_enabled'] ) ) {
-		wp_send_json_error( array( 'message' => vawc_t( 'Приват Конверт не налаштований або вимкнений для цієї послуги в UA Pay Box.', 'Privat Konvert is not configured or enabled for this service in UA Pay Box.' ) ), 400 );
+		$info = vawc_service_info( true );
+	}
+	if ( empty( $info['privat_enabled'] ) ) {
+		$sync_err = vawc_sync_error();
+		$msg_err  = $sync_err
+			? vawc_t( 'Не вдалося отримати налаштування Приват Конверт з uaserver.pp.ua: ', 'Failed to fetch Privat Konvert settings from uaserver.pp.ua: ' ) . $sync_err
+			: vawc_t( 'Приват Конверт не налаштований або вимкнений для цієї послуги в UA Pay Box.', 'Privat Konvert is not configured or enabled for this service in UA Pay Box.' );
+		wp_send_json_error( array( 'message' => $msg_err ), $sync_err ? 502 : 400 );
 	}
 	$identity_mode = ( isset( $info['privat_identity'] ) && 'domain' === $info['privat_identity'] ) ? 'domain' : 'email';
 	$email = sanitize_email( get_option( 'admin_email' ) );
@@ -433,7 +507,7 @@ function vawc_ajax_privat_request() {
 		wp_send_json_error( array( 'message' => vawc_t( 'Оберіть відповідь на запитання «Чий Крим?».', 'Choose an answer to “Whose is Crimea?”.' ) ), 400 );
 	}
 	$response = wp_remote_post( vawc_hub_url() . '/wp-json/upb/v1/privat/request', array(
-		'timeout'     => 20,
+		'timeout'     => 45,
 		'redirection' => 2,
 		'headers'     => array( 'Accept' => 'application/json' ),
 		'body'        => array(
@@ -468,6 +542,7 @@ function vawc_ajax_privat_request() {
 	) );
 }
 add_action( 'wp_ajax_vawc_privat_request', 'vawc_ajax_privat_request' );
+*/
 
 function vawc_is_pro() {
 	$c = vawc_pro_state();
@@ -518,11 +593,11 @@ add_action( 'wp_ajax_vawc_remove_bg', function () {
 } );
 
 function vawc_render_pro_card( $pro ) {
-	$paybox_info = vawc_service_info();
 	if ( $pro ) {
 		echo '<div class="va-pro-bar va-pro-ok">✅ PRO — ' . esc_html( vawc_t( 'необмежена кількість товарів', 'unlimited products' ) ) . '</div>';
 		return;
 	}
+	// $paybox_info = vawc_service_info();
 	$vawc_price = vawc_pro_price();
 	?>
 	<div class="va-pro-card">
@@ -533,12 +608,10 @@ function vawc_render_pro_card( $pro ) {
 		<p><?php echo esc_html( vawc_t( 'Безкоштовно можна створити 25 товарів. Рекомендуємо оформити PRO до вичерпання безкоштовного ліміту, щоб і надалі створювати товари без обмежень.', 'Create 25 products for free. We recommend upgrading to PRO before reaching the free limit to continue creating products without restrictions.' ) ); ?></p>
 		<div class="va-pro-card__upgrade">
 			<div><strong>PRO</strong> · <?php echo esc_html( $vawc_price ? $vawc_price : vawc_t( 'Ціна тимчасово недоступна', 'Price temporarily unavailable' ) ); ?></div>
-			<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-				<?php echo vawc_buy_button( vawc_t( 'Придбати PRO', 'Buy PRO' ) ); // phpcs:ignore ?>
-				<a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin.php?page=vawc_main&vawc_refresh_pro=1' ), 'vawc_refresh_pro' ) ); ?>">🔄 <?php echo esc_html( vawc_t( 'Перевірити оплату', 'Check payment' ) ); ?></a>
-			</div>
+			<?php echo vawc_buy_button( vawc_t( 'Придбати PRO', 'Buy PRO' ) ); // phpcs:ignore ?>
 		</div>
-		<?php if ( ! empty( $paybox_info['privat_enabled'] ) ) : ?>
+		<?php /* Тимчасово закоментовано: оплата через Приват Конверт
+		if ( ! empty( $paybox_info['privat_enabled'] ) ) : ?>
 		<div class="va-pro-privat" style="margin-top:12px;padding:12px;border:1px solid #dcdcde;border-radius:8px;background:#fff">
 			<strong>💳 <?php echo esc_html( vawc_t( 'Оплата через Приват Конверт', 'Pay with Privat Konvert' ) ); ?></strong>
 			<form id="vawc_privat_form" data-ajax="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>" style="margin-top:8px">
@@ -631,45 +704,73 @@ function vawc_render_pro_card( $pro ) {
 			});
 		})();
 		</script>
-		<?php endif; ?>
+		<?php endif;
+		*/ ?>
 		<small><?php echo esc_html( vawc_t( 'Разова оплата · безстроковий доступ · безкоштовні оновлення · пріоритетна підтримка. Якщо валюта оплати відрізняється від гривні, банк покупця перерахує суму в гривні за власним курсом.', 'One-time payment · lifetime access · free updates · priority support. If the payment currency differs from UAH, the buyer’s bank converts the amount into UAH using its own exchange rate.' ) ); ?></small>
 	</div>
 	<?php
 }
 
-/** Зовнішній футер/банер з UA Project Manager (рекламний блок + посилання «Всі плагіни»). */
+/** Зовнішній футер/банер з UA Project Manager (кнопка «Всі плагіни» + банер/реклама). */
 function vawc_render_remote_footer( $force = false ) {
-	$cache_key = 'vawc_remote_footer_cfg';
+	$cache_key = 'vawc_remote_footer_cfg_v2';
 	if ( $force ) {
+		delete_transient( 'vawc_remote_footer_cfg' );
 		delete_transient( $cache_key );
 	}
 	$cfg = get_transient( $cache_key );
 	if ( ! is_array( $cfg ) ) {
-		$cfg = array( 'all_projects_url' => '', 'project_banner_html' => '', 'ad_html' => '' );
-		$hub = vawc_paybox_url();
-		$ok  = false;
-		$r1  = wp_remote_get( $hub . '/wp-json/uapm/v1/project-config/voice-add-woocommerce', array( 'timeout' => 5 ) );
-		if ( ! is_wp_error( $r1 ) && 200 === (int) wp_remote_retrieve_response_code( $r1 ) ) {
-			$d1 = json_decode( wp_remote_retrieve_body( $r1 ), true );
-			if ( is_array( $d1 ) ) {
-				$ok                         = true;
-				$cfg['all_projects_url']    = ! empty( $d1['all_projects_url'] ) ? esc_url_raw( $d1['all_projects_url'] ) : '';
-				$cfg['project_banner_html'] = ! empty( $d1['project_banner_html'] ) ? (string) $d1['project_banner_html'] : '';
+		vawc_extend_timeout( 30 );
+		$saved      = get_option( 'vawc_remote_footer_saved', array() );
+		$cfg        = array( 'all_projects_url' => '', 'project_banner_html' => '', 'ad_html' => '' );
+		$hub        = vawc_hub_url();
+		$candidates = array( 'voice-add-woocommerce-pro', 'voice-add-woocommerce' );
+		$found_slug = '';
+		$ok1        = false;
+		$ok2        = false;
+		foreach ( $candidates as $cand_slug ) {
+			$r1 = wp_remote_get( $hub . '/wp-json/uapm/v1/project-config/' . $cand_slug, array( 'timeout' => $force ? 10 : 8 ) );
+			if ( ! is_wp_error( $r1 ) && 200 === (int) wp_remote_retrieve_response_code( $r1 ) ) {
+				$d1 = json_decode( wp_remote_retrieve_body( $r1 ), true );
+				if ( is_array( $d1 ) ) {
+					$ok1                        = true;
+					$found_slug                 = $cand_slug;
+					$cfg['all_projects_url']    = ! empty( $d1['all_projects_url'] ) ? esc_url_raw( $d1['all_projects_url'] ) : '';
+					$cfg['project_banner_html'] = ! empty( $d1['project_banner_html'] ) ? (string) $d1['project_banner_html'] : '';
+					break;
+				}
 			}
 		}
-		$r2 = wp_remote_get( $hub . '/wp-json/uapm/v1/ad/voice-add-woocommerce', array( 'timeout' => 5 ) );
-		if ( ! is_wp_error( $r2 ) && 200 === (int) wp_remote_retrieve_response_code( $r2 ) ) {
-			$d2 = json_decode( wp_remote_retrieve_body( $r2 ), true );
-			if ( is_array( $d2 ) && ! empty( $d2['html'] ) ) {
-				$ok             = true;
-				$cfg['ad_html'] = (string) $d2['html'];
+		$ad_slugs = '' !== $found_slug ? array( $found_slug ) : $candidates;
+		foreach ( $ad_slugs as $cand_slug ) {
+			$r2 = wp_remote_get( $hub . '/wp-json/uapm/v1/ad/' . $cand_slug, array( 'timeout' => $force ? 10 : 8 ) );
+			if ( ! is_wp_error( $r2 ) && 200 === (int) wp_remote_retrieve_response_code( $r2 ) ) {
+				$d2 = json_decode( wp_remote_retrieve_body( $r2 ), true );
+				if ( is_array( $d2 ) ) {
+					$ok2            = true;
+					$cfg['ad_html'] = ( ! empty( $d2['active'] ) && ! empty( $d2['html'] ) ) ? (string) $d2['html'] : '';
+					break;
+				}
 			}
 		}
-		set_transient( $cache_key, $cfg, $ok ? 10 * MINUTE_IN_SECONDS : 2 * MINUTE_IN_SECONDS );
+		if ( $ok1 && $ok2 ) {
+			set_transient( $cache_key, $cfg, 30 * MINUTE_IN_SECONDS );
+			update_option( 'vawc_remote_footer_saved', $cfg, false );
+		} else {
+			if ( is_array( $saved ) && ( ! empty( $saved['all_projects_url'] ) || ! empty( $saved['project_banner_html'] ) || ! empty( $saved['ad_html'] ) ) ) {
+				$cfg = array(
+					'all_projects_url'    => ! empty( $cfg['all_projects_url'] ) ? $cfg['all_projects_url'] : ( ! empty( $saved['all_projects_url'] ) ? $saved['all_projects_url'] : '' ),
+					'project_banner_html' => ! empty( $cfg['project_banner_html'] ) ? $cfg['project_banner_html'] : ( ! empty( $saved['project_banner_html'] ) ? $saved['project_banner_html'] : '' ),
+					'ad_html'             => ! empty( $cfg['ad_html'] ) ? $cfg['ad_html'] : ( ! empty( $saved['ad_html'] ) ? $saved['ad_html'] : '' ),
+				);
+			}
+			set_transient( $cache_key, $cfg, 2 * MINUTE_IN_SECONDS );
+		}
 	}
 	if ( empty( $cfg['all_projects_url'] ) && empty( $cfg['project_banner_html'] ) && empty( $cfg['ad_html'] ) ) {
 		return;
 	}
+	echo '<style>.va-remote-footer img{max-width:100%;height:auto;display:block;border-radius:6px}</style>';
 	echo '<div class="va-remote-footer" style="margin-top:20px;padding-top:14px;border-top:1px solid #dcdcde;">';
 	if ( ! empty( $cfg['ad_html'] ) ) {
 		echo '<div class="va-remote-ad" style="margin-bottom:12px;">' . wp_kses_post( $cfg['ad_html'] ) . '</div>';

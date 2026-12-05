@@ -3,7 +3,7 @@
  * Plugin Name: Voice ADD for WooCommerce PRO
  * Plugin URI:  https://uaserver.pp.ua/voice-add-woocommerce-pro/
  * Description: Voice product creation for WooCommerce with camera photos, attributes, variations and CSV batch import/export.
- * Version:     3.5.1
+ * Version:     3.5.6
  * Update URI:  https://github.com/portallcomua/voice-add-woocommerce
  * Author:      UAServer
  * Author URI:  https://uaserver.pp.ua/
@@ -21,7 +21,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 define( 'VAWC_PRO_LOADED', true );
-define( 'VAWC_VERSION', '3.5.1' );
+define( 'VAWC_VERSION', '3.5.6' );
 define( 'VAWC_FILE', __FILE__ );
 define( 'VAWC_DIR', plugin_dir_path( __FILE__ ) );
 define( 'VAWC_URL', plugin_dir_url( __FILE__ ) );
