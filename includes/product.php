@@ -240,7 +240,6 @@ function vawc_csv_target_defs() {
 		'label'   => vawc_t( 'ID товару (для оновлення за ID)', 'Product ID (for ID update)' ),
 		'aliases' => array( 'id', 'product id', 'post id', 'айді', 'ід' ),
 	);
-	$out[] = array(
 	foreach ( array(
 		'seo_title' => vawc_t( 'SEO Title', 'SEO Title' ),
 		'seo_description' => vawc_t( 'SEO Description', 'SEO Description' ),
@@ -253,6 +252,7 @@ function vawc_csv_target_defs() {
 		$out[] = array( 'key' => $meta_key, 'label' => $meta_label, 'aliases' => array( strtolower( $meta_key ), strtolower( str_replace( '_', ' ', $meta_key ) ) ) );
 	}
 	$out[] = array( 'key' => 'meta:custom_key', 'label' => vawc_t( 'Довільне meta-поле (заголовок CSV: meta:meta_key)', 'Custom meta (CSV header: meta:meta_key)' ), 'aliases' => array( 'custom meta', 'custom meta field' ) );
+	$out[] = array(
 		'key'     => '__author',
 		'label'   => vawc_t( 'Користувач (прив’язка до WP-користувача)', 'User (bind to WP user)' ),
 		'aliases' => array(
