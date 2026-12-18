@@ -241,6 +241,18 @@ function vawc_csv_target_defs() {
 		'aliases' => array( 'id', 'product id', 'post id', 'айді', 'ід' ),
 	);
 	$out[] = array(
+	foreach ( array(
+		'seo_title' => vawc_t( 'SEO Title', 'SEO Title' ),
+		'seo_description' => vawc_t( 'SEO Description', 'SEO Description' ),
+		'focus_keyword' => vawc_t( 'Focus Keyword', 'Focus Keyword' ),
+		'image_alt' => vawc_t( 'ALT зображення', 'Image ALT' ),
+		'image_title' => vawc_t( 'Назва зображення', 'Image title' ),
+		'image_caption' => vawc_t( 'Підпис зображення', 'Image caption' ),
+		'image_description' => vawc_t( 'Опис зображення', 'Image description' ),
+	) as $meta_key => $meta_label ) {
+		$out[] = array( 'key' => $meta_key, 'label' => $meta_label, 'aliases' => array( strtolower( $meta_key ), strtolower( str_replace( '_', ' ', $meta_key ) ) ) );
+	}
+	$out[] = array( 'key' => 'meta:custom_key', 'label' => vawc_t( 'Довільне meta-поле (заголовок CSV: meta:meta_key)', 'Custom meta (CSV header: meta:meta_key)' ), 'aliases' => array( 'custom meta', 'custom meta field' ) );
 		'key'     => '__author',
 		'label'   => vawc_t( 'Користувач (прив’язка до WP-користувача)', 'User (bind to WP user)' ),
 		'aliases' => array(
@@ -1009,6 +1021,39 @@ function vawc_combos( $axes, $cap = 100 ) {
 	return $combos;
 }
 
+/**
+ * Apply SEO metadata and safe custom CSV meta mappings to a WooCommerce product.
+ * CSV headers may use "meta:your_meta_key" for any non-reserved custom field.
+ */
+function vawc_apply_seo_and_custom_meta( $post_id, $data ) {
+	$post_id = absint( $post_id );
+	if ( ! $post_id || ! is_array( $data ) ) return;
+	$seo = array(
+		'seo_title'       => array( 'rank_math_title', '_yoast_wpseo_title' ),
+		'seo_description' => array( 'rank_math_description', '_yoast_wpseo_metadesc' ),
+		'focus_keyword'   => array( 'rank_math_focus_keyword', '_yoast_wpseo_focuskw' ),
+	);
+	foreach ( $seo as $field => $keys ) {
+		if ( ! isset( $data[ $field ] ) || '' === trim( (string) $data[ $field ] ) ) continue;
+		foreach ( $keys as $key ) update_post_meta( $post_id, $key, sanitize_text_field( $data[ $field ] ) );
+	}
+	foreach ( $data as $field => $value ) {
+		if ( 0 !== strpos( (string) $field, 'meta:' ) || '' === trim( (string) $value ) ) continue;
+		$key = sanitize_key( substr( (string) $field, 5 ) );
+		if ( '' === $key || preg_match( '/^(?:_wp_|_edit_|_thumbnail_id$|_product_|_regular_price$|_sale_price$|_stock$|_sku$|_price$|_manage_stock$)/', $key ) ) continue;
+		update_post_meta( $post_id, $key, maybe_unserialize( $value ) );
+	}
+	$image_id = function_exists( 'wc_get_product' ) ? (int) wc_get_product( $post_id )->get_image_id() : 0;
+	if ( $image_id ) {
+		$attachment_update = array( 'ID' => $image_id );
+		if ( ! empty( $data['image_title'] ) ) $attachment_update['post_title'] = sanitize_text_field( $data['image_title'] );
+		if ( ! empty( $data['image_caption'] ) ) $attachment_update['post_excerpt'] = sanitize_text_field( $data['image_caption'] );
+		if ( ! empty( $data['image_description'] ) ) $attachment_update['post_content'] = sanitize_textarea_field( $data['image_description'] );
+		if ( count( $attachment_update ) > 1 ) wp_update_post( $attachment_update );
+		if ( ! empty( $data['image_alt'] ) ) update_post_meta( $image_id, '_wp_attachment_image_alt', sanitize_text_field( $data['image_alt'] ) );
+	}
+}
+
 function vawc_create_item( $p, $imgs = array(), $urls = array(), $img_opts = array() ) {
 	if ( ! class_exists( 'WC_Product_Simple' ) ) {
 		return new WP_Error( 'wc', vawc_t( 'WooCommerce не активний', 'WooCommerce is not active' ) );
@@ -1246,6 +1291,7 @@ function vawc_create_item( $p, $imgs = array(), $urls = array(), $img_opts = arr
 		wc_delete_product_transients( $pid );
 	}
 
+	vawc_apply_seo_and_custom_meta( $pid, $d );
 	return array(
 		'id'         => $pid,
 		'title'      => $product->get_name(),
@@ -1401,6 +1447,7 @@ function vawc_update_item( $pid, $p, $urls = array(), $img_opts = array() ) {
 	if ( function_exists( 'wc_delete_product_transients' ) ) {
 		wc_delete_product_transients( $pid );
 	}
+	vawc_apply_seo_and_custom_meta( $pid, $d );
 	return array(
 		'id'       => $pid,
 		'title'    => $product->get_name(),
