@@ -1041,7 +1041,7 @@ function vawc_apply_seo_and_custom_meta( $post_id, $data ) {
 		if ( 0 !== strpos( (string) $field, 'meta:' ) || '' === trim( (string) $value ) ) continue;
 		$key = sanitize_key( substr( (string) $field, 5 ) );
 		if ( '' === $key || preg_match( '/^(?:_wp_|_edit_|_thumbnail_id$|_product_|_regular_price$|_sale_price$|_stock$|_sku$|_price$|_manage_stock$)/', $key ) ) continue;
-		update_post_meta( $post_id, $key, maybe_unserialize( $value ) );
+		update_post_meta( $post_id, $key, sanitize_textarea_field( (string) $value ) );
 	}
 	$image_id = function_exists( 'wc_get_product' ) ? (int) wc_get_product( $post_id )->get_image_id() : 0;
 	if ( $image_id ) {
