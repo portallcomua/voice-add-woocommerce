@@ -8,6 +8,7 @@ on:
       - "voice-add-woocommerce.php"
       - "**/*.php"
       - "assets/*.js"
+      - "assets/*.css"
       - "readme.txt"
       - ".github/workflows/auto-release.yml"
 
