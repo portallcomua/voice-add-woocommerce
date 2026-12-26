@@ -3,7 +3,7 @@ Contributors: portallcomua
 Tags: woocommerce, voice, products, csv, microphone
 Requires at least: 5.8
 Requires PHP: 7.4
-Stable tag: 3.5.9
+Stable tag: 3.5.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -91,6 +91,10 @@ UAServer links:
 The plugin stores its settings in the WordPress options table and uses WordPress user roles/capabilities to control access. Product data and images are saved to the site's own WordPress/WooCommerce database and Media Library.
 
 == Changelog ==
+
+= 3.5.10 =
+* Replace sunsetted remove.bg API (API Sunset on Dec 1, 2026) with selectable background-removal providers: Poof.bg, Cutout Labs, Photoroom, Clipdrop, or Custom HTTPS remove.bg-compatible endpoint.
+* Send images via pure-PHP multipart/form-data over wp_safe_remote_post() with SSRF protection and clear migration/error notices.
 
 = 3.5.9 =
 * Redesign background selector into a clear vertical column on mobile (Original, Transparent, White) with visual swatches and active highlight.

@@ -318,6 +318,15 @@ function vawc_page_settings() {
 			if ( isset( $_POST['rbg_api'] ) ) {
 				update_option( 'vawc_rbg_api', sanitize_text_field( wp_unslash( $_POST['rbg_api'] ) ) );
 			}
+			if ( isset( $_POST['rbg_provider'] ) ) {
+				$allowed_p = function_exists( 'vawc_bg_providers' ) ? array_keys( vawc_bg_providers() ) : array( 'poof', 'cutoutlabs', 'photoroom', 'clipdrop', 'custom' );
+				$prov      = sanitize_key( wp_unslash( $_POST['rbg_provider'] ) );
+				update_option( 'vawc_rbg_provider', in_array( $prov, $allowed_p, true ) ? $prov : 'poof' );
+			}
+			if ( isset( $_POST['rbg_url'] ) ) {
+				$raw_url = esc_url_raw( trim( (string) wp_unslash( $_POST['rbg_url'] ) ), array( 'https' ) );
+				update_option( 'vawc_rbg_url', $raw_url );
+			}
 			if ( function_exists( 'vawc_pro_state' ) ) {
 				vawc_pro_state( true );
 			}
@@ -349,7 +358,9 @@ function vawc_page_settings() {
 			$msg = '<div class="notice notice-success is-dismissible"><p>' . sprintf( esc_html( vawc_t( 'Перевірку завершено. Встановлена версія: %1$s. Останній реліз: %2$s. Оновлення не потрібне.', 'Check complete. Installed version: %1$s. Latest release: %2$s. No update is needed.' ) ), '<strong>' . esc_html( VAWC_VERSION ) . '</strong>', '<strong>' . esc_html( $r->version ) . '</strong>' ) . '</p></div>';
 		}
 	}
-	$rbg   = get_option( 'vawc_rbg_api', '' );
+	$rbg          = get_option( 'vawc_rbg_api', '' );
+	$rbg_provider = get_option( 'vawc_rbg_provider', '' );
+	$rbg_url      = get_option( 'vawc_rbg_url', '' );
 	$draft = get_option( 'vawc_draft', '1' );
 	$roles = (array) get_option( 'vawc_allowed_roles', array( 'administrator', 'vawc_manager' ) );
 	$lang  = get_option( 'vawc_lang', 'auto' );
@@ -363,12 +374,41 @@ function vawc_page_settings() {
 		<?php echo $msg; // phpcs:ignore ?>
 		<form method="post"><?php wp_nonce_field( 'vawc_cfg' ); ?>
 			<table class="form-table" role="presentation">
-				<?php if ( $has_pro ) : ?>
+				<?php if ( $has_pro ) :
+					$bg_providers = function_exists( 'vawc_bg_providers' ) ? vawc_bg_providers() : array();
+					$selected_bg_provider = isset( $bg_providers[ $rbg_provider ] ) ? $rbg_provider : 'poof';
+				?>
 				<tr>
-					<th><label>Remove.bg API Key</label></th>
-					<td><input type="text" name="rbg_api" value="<?php echo esc_attr( $rbg ); ?>" class="regular-text code" autocomplete="off">
-					<p class="description"><?php echo esc_html( vawc_t( 'Для прибирання фону на фото. Без ключа вибір фону вимкнено.', 'For background removal on photos. Without a key the background picker is disabled.' ) ); ?></p></td>
+					<th><label for="va_rbg_provider"><?php echo esc_html( vawc_t( 'Сервіс прибирання фону', 'Background removal service' ) ); ?></label></th>
+					<td>
+						<?php if ( '' !== (string) $rbg && '' === (string) $rbg_provider ) : ?>
+							<div class="notice notice-warning inline" style="margin:0 0 8px"><p><?php echo esc_html( vawc_t( 'Увага: сервіс remove.bg офіційно закрив свій API 01.12.2026 (помилка API Sunset). Оберіть інший сервіс нижче, вставте новий API-ключ і натисніть «Зберегти».', 'Notice: remove.bg officially shut down its API on Dec 1, 2026 (API Sunset). Select a new provider below, paste a new API key, and click Save.' ) ); ?></p></div>
+						<?php endif; ?>
+						<select id="va_rbg_provider" name="rbg_provider">
+							<?php foreach ( $bg_providers as $pkey => $pinfo ) : ?>
+								<option value="<?php echo esc_attr( $pkey ); ?>" <?php selected( $selected_bg_provider, $pkey ); ?>><?php echo esc_html( $pinfo['label'] ); ?></option>
+							<?php endforeach; ?>
+						</select>
+						<p class="description"><?php echo esc_html( vawc_t( 'remove.bg вимкнено 01.12.2026. Популярні заміни: poof.bg, cutoutlabs.com, photoroom.com/api, clipdrop.co/apis.', 'remove.bg shut down on Dec 1, 2026. Replacements: poof.bg, cutoutlabs.com, photoroom.com/api, clipdrop.co/apis.' ) ); ?></p>
+					</td>
 				</tr>
+				<tr id="va_rbg_url_row"<?php echo 'custom' === $selected_bg_provider ? '' : ' style="display:none"'; ?>>
+					<th><label for="va_rbg_url"><?php echo esc_html( vawc_t( 'Custom API URL (HTTPS)', 'Custom API URL (HTTPS)' ) ); ?></label></th>
+					<td><input type="url" id="va_rbg_url" name="rbg_url" value="<?php echo esc_attr( $rbg_url ); ?>" class="regular-text code" placeholder="https://example.com/v1.0/removebg" autocomplete="off">
+					<p class="description"><?php echo esc_html( vawc_t( 'Будь-який HTTPS endpoint, сумісний із форматом remove.bg (заголовок X-Api-Key, поле image_file).', 'Any HTTPS endpoint compatible with remove.bg (X-Api-Key header, image_file field).' ) ); ?></p></td>
+				</tr>
+				<tr>
+					<th><label for="va_rbg_api"><?php echo esc_html( vawc_t( 'API-ключ прибирання фону', 'Background removal API Key' ) ); ?></label></th>
+					<td><input type="text" id="va_rbg_api" name="rbg_api" value="<?php echo esc_attr( $rbg ); ?>" class="regular-text code" autocomplete="off">
+					<p class="description"><?php echo esc_html( vawc_t( 'Для прибирання фону на фото (превʼю працює одразу після вибору режиму). Без ключа вибір фону вимкнено.', 'For background removal on photos (live preview updates right after selecting a mode). Without a key the background picker is disabled.' ) ); ?></p></td>
+				</tr>
+				<script>
+				(function(){
+					var sel=document.getElementById('va_rbg_provider'),row=document.getElementById('va_rbg_url_row');
+					if(!sel||!row)return;
+					sel.addEventListener('change',function(){row.style.display=sel.value==='custom'?'':'none';});
+				})();
+				</script>
 				<?php endif; ?>
 				<tr>
 					<th><?php echo esc_html( vawc_t( 'Статус нового запису', 'New item status' ) ); ?></th>

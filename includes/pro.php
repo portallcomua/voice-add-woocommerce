@@ -563,14 +563,94 @@ function vawc_inc( $n = 1 ) { update_user_meta( get_current_user_id(), 'vawc_ops
 function vawc_remaining() { return max( 0, vawc_limit() - vawc_count() ); }
 function vawc_can_create( $n = 1 ) { return vawc_is_pro() || vawc_count() + (int) $n <= vawc_limit(); }
 
+/** Список підтримуваних сервісів прибирання фону (заміна закритого api.remove.bg). */
+function vawc_bg_providers() {
+	return array(
+		'poof'       => array(
+			'label'      => 'Poof.bg (api.poof.bg — ' . vawc_t( 'до 100 фото/міс безкоштовно', 'up to 100 free/month' ) . ')',
+			'url'        => 'https://api.poof.bg/v1/remove',
+			'header'     => 'x-api-key',
+			'file_field' => 'file',
+			'fields'     => array(),
+			'bg_field'   => '',
+		),
+		'cutoutlabs' => array(
+			'label'      => 'Cutout Labs (api.cutoutlabs.com — ' . vawc_t( 'до 150 фото/міс безкоштовно', 'up to 150 free/month' ) . ')',
+			'url'        => 'https://api.cutoutlabs.com/v1.0/removebg',
+			'header'     => 'X-Api-Key',
+			'file_field' => 'image_file',
+			'fields'     => array( 'size' => 'auto', 'format' => 'png' ),
+			'bg_field'   => 'bg_color',
+		),
+		'photoroom'  => array(
+			'label'      => 'Photoroom API (sdk.photoroom.com)',
+			'url'        => 'https://sdk.photoroom.com/v1/segment',
+			'header'     => 'x-api-key',
+			'file_field' => 'image_file',
+			'fields'     => array(),
+			'bg_field'   => 'bg_color',
+		),
+		'clipdrop'   => array(
+			'label'      => 'Clipdrop API (clipdrop-api.co)',
+			'url'        => 'https://clipdrop-api.co/remove-background/v1',
+			'header'     => 'x-api-key',
+			'file_field' => 'image_file',
+			'fields'     => array(),
+			'bg_field'   => '',
+		),
+		'custom'     => array(
+			'label'      => vawc_t( 'Свій HTTPS endpoint (remove.bg-сумісний)', 'Custom HTTPS endpoint (remove.bg-compatible)' ),
+			'url'        => '',
+			'header'     => 'X-Api-Key',
+			'file_field' => 'image_file',
+			'fields'     => array( 'size' => 'auto', 'format' => 'png' ),
+			'bg_field'   => 'bg_color',
+		),
+	);
+}
+
+/** Формування multipart/form-data тіла для відправки зображення без тимчасових файлів. */
+function vawc_build_multipart( $boundary, array $fields, $file_field, $filename, $mime, $bin ) {
+	$eol  = "\r\n";
+	$body = '';
+	foreach ( $fields as $name => $value ) {
+		$body .= '--' . $boundary . $eol;
+		$body .= 'Content-Disposition: form-data; name="' . addcslashes( (string) $name, '"\\' ) . '"' . $eol . $eol;
+		$body .= (string) $value . $eol;
+	}
+	$body .= '--' . $boundary . $eol;
+	$body .= 'Content-Disposition: form-data; name="' . addcslashes( (string) $file_field, '"\\' ) . '"; filename="' . addcslashes( (string) $filename, '"\\' ) . '"' . $eol;
+	$body .= 'Content-Type: ' . $mime . $eol . $eol;
+	$body .= $bin . $eol;
+	$body .= '--' . $boundary . '--' . $eol;
+	return $body;
+}
+
 add_action( 'wp_ajax_vawc_remove_bg', function () {
 	vawc_ajax_guard();
 	if ( ! vawc_is_pro() ) {
 		wp_send_json_error( vawc_t( 'Потрібен активний PRO-доступ.', 'Active PRO license required.' ) );
 	}
-	$key = trim( (string) get_option( 'vawc_rbg_api', '' ) );
+	$providers = vawc_bg_providers();
+	$provider  = sanitize_key( (string) get_option( 'vawc_rbg_provider', '' ) );
+	$key       = trim( (string) get_option( 'vawc_rbg_api', '' ) );
 	if ( '' === $key ) {
-		wp_send_json_error( vawc_t( 'Не вказано API-ключ remove.bg у налаштуваннях.', 'No remove.bg API key configured in settings.' ) );
+		wp_send_json_error( vawc_t( 'Не вказано API-ключ сервісу прибирання фону в налаштуваннях.', 'No background removal API key configured in settings.' ) );
+	}
+	if ( '' === $provider || ! isset( $providers[ $provider ] ) ) {
+		wp_send_json_error( vawc_t( 'remove.bg закрив свій API (01.12.2026, помилка API Sunset). Перейдіть у Налаштування плагіна, оберіть новий сервіс (Poof.bg, Cutout Labs, Photoroom або Clipdrop) і збережіть новий API-ключ.', 'remove.bg shut down its API on Dec 1, 2026 (API Sunset). Open plugin Settings, select a new provider (Poof.bg, Cutout Labs, Photoroom, or Clipdrop), and save a new API key.' ) );
+	}
+	$cfg = $providers[ $provider ];
+	$url = $cfg['url'];
+	if ( 'custom' === $provider ) {
+		$url = trim( (string) get_option( 'vawc_rbg_url', '' ) );
+		if ( '' === $url || 0 !== strpos( strtolower( $url ), 'https://' ) || ! wp_http_validate_url( $url ) ) {
+			wp_send_json_error( vawc_t( 'Вкажіть коректний HTTPS URL у полі «Свій endpoint» в налаштуваннях.', 'Enter a valid HTTPS URL in the Custom endpoint field in settings.' ) );
+		}
+		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+		if ( 'api.remove.bg' === $host || 'www.api.remove.bg' === $host ) {
+			wp_send_json_error( vawc_t( 'Сервіс api.remove.bg закрито (01.12.2026, API Sunset). Оберіть інший сервіс у налаштуваннях.', 'api.remove.bg was shut down on Dec 1, 2026 (API Sunset). Select another provider in settings.' ) );
+		}
 	}
 	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Validated as base64 image below.
 	$img = wp_unslash( isset( $_POST['image'] ) ? $_POST['image'] : '' );
@@ -582,16 +662,38 @@ add_action( 'wp_ajax_vawc_remove_bg', function () {
 	if ( false === $p ) {
 		wp_send_json_error( 'Bad image' );
 	}
-	$b64 = substr( $img, $p + 7 );
-	$bin = base64_decode( $b64, true );
-	if ( ! $bin || strlen( $bin ) > 10 * MB_IN_BYTES || ! @getimagesizefromstring( $bin ) ) {
+	$b64  = substr( $img, $p + 7 );
+	$bin  = base64_decode( $b64, true );
+	$info = $bin ? @getimagesizefromstring( $bin ) : false;
+	if ( ! $bin || strlen( $bin ) > 10 * MB_IN_BYTES || ! $info || empty( $info['mime'] ) ) {
 		wp_send_json_error( vawc_t( 'Некоректне або занадто велике зображення (до 10 МБ).', 'Invalid or oversized image (max 10 MB).' ) );
 	}
-	$body = array( 'image_file_b64' => $b64, 'size' => 'auto', 'format' => 'png' );
-	if ( 'ffffff' === $bg ) {
-		$body['bg_color'] = 'ffffff';
+	$mime_map = array(
+		'image/jpeg' => 'jpg',
+		'image/png'  => 'png',
+		'image/webp' => 'webp',
+	);
+	$mime = strtolower( (string) $info['mime'] );
+	if ( ! isset( $mime_map[ $mime ] ) ) {
+		wp_send_json_error( vawc_t( 'Підтримуються лише JPG, PNG та WebP.', 'Only JPG, PNG and WebP images are supported.' ) );
 	}
-	$r = wp_remote_post( 'https://api.remove.bg/v1.0/removebg', array( 'timeout' => 90, 'headers' => array( 'X-Api-Key' => $key ), 'body' => $body ) );
+	$fields = $cfg['fields'];
+	if ( 'ffffff' === $bg && '' !== $cfg['bg_field'] ) {
+		$fields[ $cfg['bg_field'] ] = 'ffffff';
+	}
+	$boundary = 'vaBg_' . wp_generate_password( 24, false, false );
+	$body     = vawc_build_multipart( $boundary, $fields, $cfg['file_field'], 'photo.' . $mime_map[ $mime ], $mime, $bin );
+	$r        = wp_safe_remote_post(
+		$url,
+		array(
+			'timeout' => 90,
+			'headers' => array(
+				$cfg['header'] => $key,
+				'Content-Type' => 'multipart/form-data; boundary=' . $boundary,
+			),
+			'body'    => $body,
+		)
+	);
 	if ( is_wp_error( $r ) ) {
 		wp_send_json_error( $r->get_error_message() );
 	}
@@ -599,7 +701,24 @@ add_action( 'wp_ajax_vawc_remove_bg', function () {
 	$out  = wp_remote_retrieve_body( $r );
 	if ( 200 !== $code ) {
 		$j   = json_decode( $out, true );
-		$err = isset( $j['errors'][0]['title'] ) ? $j['errors'][0]['title'] : 'HTTP ' . $code;
+		$err = '';
+		if ( is_array( $j ) ) {
+			if ( ! empty( $j['errors'][0]['title'] ) ) {
+				$err = (string) $j['errors'][0]['title'];
+			} elseif ( ! empty( $j['error'] ) && is_string( $j['error'] ) ) {
+				$err = $j['error'];
+			} elseif ( ! empty( $j['message'] ) && is_string( $j['message'] ) ) {
+				$err = $j['message'];
+			}
+		}
+		if ( '' === $err ) {
+			$err = 'HTTP ' . $code;
+		}
+		if ( 410 === $code || false !== stripos( $err, 'sunset' ) ) {
+			$err .= ' — ' . vawc_t( 'цей сервіс вимкнено. Оберіть інший (Poof.bg, Cutout Labs, Photoroom або Clipdrop) у налаштуваннях.', 'this service was shut down. Choose another provider (Poof.bg, Cutout Labs, Photoroom, or Clipdrop) in settings.' );
+		} elseif ( in_array( $code, array( 401, 403 ), true ) ) {
+			$err .= ' — ' . vawc_t( 'перевірте, що API-ключ відповідає обраному сервісу.', 'verify that your API key matches the selected provider.' );
+		}
 		wp_send_json_error( $err );
 	}
 	if ( strlen( $out ) < 8 || "\x89PNG\r\n\x1a\n" !== substr( $out, 0, 8 ) ) {
