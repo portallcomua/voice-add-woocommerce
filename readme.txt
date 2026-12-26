@@ -3,7 +3,7 @@ Contributors: portallcomua
 Tags: woocommerce, voice, products, csv, microphone
 Requires at least: 5.8
 Requires PHP: 7.4
-Stable tag: 3.5.6
+Stable tag: 3.5.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -91,6 +91,14 @@ UAServer links:
 The plugin stores its settings in the WordPress options table and uses WordPress user roles/capabilities to control access. Product data and images are saved to the site's own WordPress/WooCommerce database and Media Library.
 
 == Changelog ==
+
+= 3.5.9 =
+* Redesign background selector into a clear vertical column on mobile (Original, Transparent, White) with visual swatches and active highlight.
+* Add live photo preview stage with checkerboard transparency grid and immediate background removal before publishing.
+* Cache transparent PNG per photo and composite White background locally on Canvas (saves API credits and makes mode switching instant).
+* Harden remove_bg AJAX handler (PRO license check, bg allowlist, base64/image validation, PNG header check).
+* Fix potential fatal error when wc_get_product() returns false during SEO/image meta updates.
+* Guard settings API key update with isset(), harden JS image/AJAX/microphone error handling, and trigger auto-release on CSS changes.
 
 = 3.5.6 =
 * Fixed footer config lookup to support both -pro and base project slugs and clear stale footer caches on upgrade.

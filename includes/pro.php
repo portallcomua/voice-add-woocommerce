@@ -565,17 +565,29 @@ function vawc_can_create( $n = 1 ) { return vawc_is_pro() || vawc_count() + (int
 
 add_action( 'wp_ajax_vawc_remove_bg', function () {
 	vawc_ajax_guard();
-	$key = (string) get_option( 'vawc_rbg_api', '' );
-	if ( '' === $key ) {
-		wp_send_json_error( 'No API key' );
+	if ( ! vawc_is_pro() ) {
+		wp_send_json_error( vawc_t( 'Потрібен активний PRO-доступ.', 'Active PRO license required.' ) );
 	}
+	$key = trim( (string) get_option( 'vawc_rbg_api', '' ) );
+	if ( '' === $key ) {
+		wp_send_json_error( vawc_t( 'Не вказано API-ключ remove.bg у налаштуваннях.', 'No remove.bg API key configured in settings.' ) );
+	}
+	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Validated as base64 image below.
 	$img = wp_unslash( isset( $_POST['image'] ) ? $_POST['image'] : '' );
-	$bg  = isset( $_POST['bg'] ) ? sanitize_key( $_POST['bg'] ) : 'transparent';
-	$p   = is_string( $img ) ? strpos( $img, 'base64,' ) : false;
+	$bg  = isset( $_POST['bg'] ) ? sanitize_key( wp_unslash( $_POST['bg'] ) ) : 'transparent';
+	if ( ! in_array( $bg, array( 'transparent', 'ffffff' ), true ) ) {
+		$bg = 'transparent';
+	}
+	$p = is_string( $img ) ? strpos( $img, 'base64,' ) : false;
 	if ( false === $p ) {
 		wp_send_json_error( 'Bad image' );
 	}
-	$body = array( 'image_file_b64' => substr( $img, $p + 7 ), 'size' => 'auto', 'format' => 'png' );
+	$b64 = substr( $img, $p + 7 );
+	$bin = base64_decode( $b64, true );
+	if ( ! $bin || strlen( $bin ) > 10 * MB_IN_BYTES || ! @getimagesizefromstring( $bin ) ) {
+		wp_send_json_error( vawc_t( 'Некоректне або занадто велике зображення (до 10 МБ).', 'Invalid or oversized image (max 10 MB).' ) );
+	}
+	$body = array( 'image_file_b64' => $b64, 'size' => 'auto', 'format' => 'png' );
 	if ( 'ffffff' === $bg ) {
 		$body['bg_color'] = 'ffffff';
 	}
@@ -584,12 +596,16 @@ add_action( 'wp_ajax_vawc_remove_bg', function () {
 		wp_send_json_error( $r->get_error_message() );
 	}
 	$code = (int) wp_remote_retrieve_response_code( $r );
+	$out  = wp_remote_retrieve_body( $r );
 	if ( 200 !== $code ) {
-		$j   = json_decode( wp_remote_retrieve_body( $r ), true );
+		$j   = json_decode( $out, true );
 		$err = isset( $j['errors'][0]['title'] ) ? $j['errors'][0]['title'] : 'HTTP ' . $code;
 		wp_send_json_error( $err );
 	}
-	wp_send_json_success( array( 'image' => 'data:image/png;base64,' . base64_encode( wp_remote_retrieve_body( $r ) ) ) );
+	if ( strlen( $out ) < 8 || "\x89PNG\r\n\x1a\n" !== substr( $out, 0, 8 ) ) {
+		wp_send_json_error( vawc_t( 'Сервіс повернув некоректний PNG.', 'Service returned an invalid PNG.' ) );
+	}
+	wp_send_json_success( array( 'image' => 'data:image/png;base64,' . base64_encode( $out ) ) );
 } );
 
 function vawc_render_pro_card( $pro ) {

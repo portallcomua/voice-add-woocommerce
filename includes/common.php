@@ -315,7 +315,9 @@ function vawc_page_settings() {
 	$force_footer = false;
 	if ( isset( $_POST['vawc_save'] ) && check_admin_referer( 'vawc_cfg' ) ) {
 		if ( $has_pro ) {
-			update_option( 'vawc_rbg_api', sanitize_text_field( wp_unslash( isset( $_POST['rbg_api'] ) ? $_POST['rbg_api'] : '' ) ) );
+			if ( isset( $_POST['rbg_api'] ) ) {
+				update_option( 'vawc_rbg_api', sanitize_text_field( wp_unslash( $_POST['rbg_api'] ) ) );
+			}
 			if ( function_exists( 'vawc_pro_state' ) ) {
 				vawc_pro_state( true );
 			}
@@ -445,6 +447,15 @@ add_action( 'admin_enqueue_scripts', function ( $hook ) {
 		'limit'         => vawc_t( 'Безкоштовний ліміт вичерпано.', 'Free limit reached.' ),
 		'bgWork'        => vawc_t( 'Прибираю фон', 'Removing background' ),
 		'bgFail'        => vawc_t( 'Не вдалося прибрати фон — збережено оригінал', 'Background removal failed — original saved' ),
+		'bgOrig'        => vawc_t( 'Оригінал', 'Original' ),
+		'bgTrans'       => vawc_t( 'Прозорий', 'Transparent' ),
+		'bgWhite'       => vawc_t( 'Білий', 'White' ),
+		'bgDone'        => vawc_t( 'Фон оброблено', 'Background updated' ),
+		'bgReady'       => vawc_t( 'Превʼю', 'Preview' ),
+		'bgErrShort'    => vawc_t( 'Не вдалося обробити фон (залишено оригінал)', 'Background removal failed (kept original)' ),
+		'imgLoadErr'    => vawc_t( 'Не вдалося прочитати фото (спробуйте JPG, PNG або WebP).', 'Could not read image (try JPG, PNG or WebP).' ),
+		'previewAlt'    => vawc_t( 'Превʼю фото', 'Photo preview' ),
+		'removeBtn'     => vawc_t( 'Видалити фото', 'Remove photo' ),
 		'importing'     => vawc_t( 'Імпортую…', 'Importing…' ),
 		'exporting'     => vawc_t( 'Експортую…', 'Exporting…' ),
 		'importDone'    => vawc_t( 'Імпорт завершено', 'Import finished' ),
@@ -523,14 +534,35 @@ function vawc_page_main() {
 		</div>
 		<?php vawc_render_pro_card( $pro ); ?>
 		<video id="va_cam" autoplay playsinline muted></video>
+		<div id="va_preview_wrap" class="va-preview" style="display:none">
+			<div id="va_preview_stage" class="va-preview-stage">
+				<img id="va_preview_img" src="" alt="<?php echo esc_attr( vawc_t( 'Превʼю фото', 'Photo preview' ) ); ?>">
+			</div>
+			<div id="va_preview_status" class="va-preview-status"></div>
+		</div>
 		<div id="va_gal" class="va-gal"></div>
 		<?php if ( $has_pro ) : ?>
 		<div id="va_bg_wrap" class="va-bg" style="display:none">
-			<strong><?php echo esc_html( vawc_t( 'Фон:', 'Background:' ) ); ?></strong>
+			<div class="va-bg-title"><?php echo esc_html( vawc_t( 'Фон:', 'Background:' ) ); ?></div>
 			<?php if ( $has_rbg ) : ?>
-				<label><input type="radio" name="va_bg" value="original" checked> <?php echo esc_html( vawc_t( 'Оригінал', 'Original' ) ); ?></label>
-				<label><input type="radio" name="va_bg" value="transparent"> <?php echo esc_html( vawc_t( 'Прозорий', 'Transparent' ) ); ?></label>
-				<label><input type="radio" name="va_bg" value="ffffff"> <?php echo esc_html( vawc_t( 'Білий', 'White' ) ); ?></label>
+				<div class="va-bg-list" role="radiogroup" aria-label="<?php echo esc_attr( vawc_t( 'Фон', 'Background' ) ); ?>">
+					<label class="va-bg-opt is-active">
+						<input type="radio" name="va_bg" value="original" checked>
+						<span class="va-bg-swatch va-bg-swatch--orig" aria-hidden="true"></span>
+						<span class="va-bg-text"><?php echo esc_html( vawc_t( 'Оригінал', 'Original' ) ); ?></span>
+					</label>
+					<label class="va-bg-opt">
+						<input type="radio" name="va_bg" value="transparent">
+						<span class="va-bg-swatch va-bg-swatch--trans" aria-hidden="true"></span>
+						<span class="va-bg-text"><?php echo esc_html( vawc_t( 'Прозорий', 'Transparent' ) ); ?></span>
+					</label>
+					<label class="va-bg-opt">
+						<input type="radio" name="va_bg" value="ffffff">
+						<span class="va-bg-swatch va-bg-swatch--white" aria-hidden="true"></span>
+						<span class="va-bg-text"><?php echo esc_html( vawc_t( 'Білий', 'White' ) ); ?></span>
+					</label>
+				</div>
+				<div id="va_bg_note" class="va-bg-note" aria-live="polite"></div>
 			<?php else : ?>
 				<span class="va-muted"><?php echo esc_html( vawc_t( 'вкажіть ключ прибирання фону в налаштуваннях', 'set the background removal key in settings' ) ); ?></span>
 			<?php endif; ?>
